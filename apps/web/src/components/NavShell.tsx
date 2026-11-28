@@ -9,6 +9,7 @@ interface NavShellProps {
   paused: boolean;
   onTogglePause: () => void;
   connected: boolean;
+  dlqCount: number;
   metrics: PipelineMetrics;
 }
 
@@ -27,6 +28,7 @@ export function NavShell({
   paused,
   onTogglePause,
   connected,
+  dlqCount,
   metrics,
 }: NavShellProps) {
   return (
@@ -84,14 +86,14 @@ export function NavShell({
             <span className="text-muted">·</span>
             <span>{metrics.e2e_latency_ms}ms</span>
             <span className="text-muted">·</span>
-            <span className={metrics.dlq_count > 0 ? 'text-terracotta font-medium' : 'text-muted'}>
-              DLQ {metrics.dlq_count}
+            <span className={dlqCount > 0 ? 'rounded bg-terracotta px-1.5 py-0.5 text-ink font-semibold' : 'text-muted'}>
+              DLQ {dlqCount}
             </span>
           </div>
         </nav>
 
-        {/* Right spacer so top-center bar sits balanced; zoom pill lives inside map */}
-        <div className="w-24" aria-hidden="true" />
+        {/* Right spacer so top-center bar stays clear of top-right map controls */}
+        <div className="w-28 shrink-0" aria-hidden="true" />
       </header>
 
       {/* Slim Frosted Left Icon Rail */}
@@ -99,7 +101,7 @@ export function NavShell({
         role="toolbar"
         aria-orientation="vertical"
         aria-label="Corridor and stream controls"
-        className="ion-glass fixed left-5 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-2xl p-1.5"
+        className="ion-glass fixed left-3 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-2xl p-1.5"
       >
         <div role="group" aria-label="City corridor" className="flex flex-col gap-1">
           {(['bengaluru', 'mumbai'] as CityId[]).map((c) => {

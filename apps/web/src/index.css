@@ -6,11 +6,14 @@
   --color-stone: #EAE9E2;
   --color-plinth: #ECECE6;
   --color-ink: #181A18;
-  --color-muted: #636661;
+  --color-muted: #4D504B;
   --color-chartreuse: #DCF376;
   --color-terracotta: #E46A4D;
   --color-periwinkle: #8D84F2;
   --color-sage: #6E9E75;
+  --color-amber: #F2B544;
+  --color-sage-ink: #2C5E36;
+  --color-terracotta-ink: #A9381E;
 
   --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;

@@ -19,6 +19,8 @@ export interface IonStreamState {
   chargers: Record<string, ChargerTruth>;
   actions: DispatchAction[];
   dlq: DlqEvent[];
+  dlqTotal: number;
+  topicHistory: Record<string, number[]>;
   metrics: PipelineMetrics;
 }
 
@@ -26,7 +28,9 @@ const DEFAULT_METRICS: PipelineMetrics = {
   events_per_sec: 0,
   e2e_latency_ms: 0,
   dlq_count: 0,
+  dlq_count_by_city: {},
   topic_rates: {},
+  stage_transform_ms: {},
   active_clients: 0,
 };
 
@@ -37,6 +41,8 @@ export function useIonStream(city: CityId, paused: boolean): IonStreamState {
   const [chargers, setChargers] = useState<Record<string, ChargerTruth>>({});
   const [actions, setActions] = useState<DispatchAction[]>([]);
   const [dlq, setDlq] = useState<DlqEvent[]>([]);
+  const [dlqTotal, setDlqTotal] = useState<number>(0);
+  const [topicHistory, setTopicHistory] = useState<Record<string, number[]>>({});
   const [metrics, setMetrics] = useState<PipelineMetrics>(DEFAULT_METRICS);
 
   const pausedRef = useRef(paused);
@@ -53,6 +59,7 @@ export function useIonStream(city: CityId, paused: boolean): IonStreamState {
     setChargers({});
     setActions([]);
     setDlq([]);
+    setDlqTotal(0);
 
     // Instant snapshot hydration on load or city change
     fetch(`${API_BASE}/api/snapshot?city=${city}`)
@@ -69,7 +76,8 @@ export function useIonStream(city: CityId, paused: boolean): IonStreamState {
         setHazards(hMap);
         setChargers(cMap);
         setActions(snap.actions || []);
-        setDlq(snap.dlq || []);
+        setDlq((snap.dlq || []).slice(0, 60));
+        setDlqTotal(typeof snap.dlq_total === 'number' ? snap.dlq_total : (snap.dlq || []).length);
         if (snap.metrics) setMetrics(snap.metrics);
       })
       .catch(() => {
@@ -125,11 +133,26 @@ export function useIonStream(city: CityId, paused: boolean): IonStreamState {
             }
             case 'DLQ_EVENT': {
               const d: DlqEvent = msg.payload;
-              setDlq((prev) => [d, ...prev].slice(0, 50));
+              setDlq((prev) => [d, ...prev].slice(0, 60));
+              setDlqTotal((n) => n + 1);
               break;
             }
             case 'PIPELINE_METRICS': {
-              setMetrics(msg.payload);
+              const m: PipelineMetrics = msg.payload;
+              setMetrics(m);
+              if (typeof m.dlq_count_by_city?.[city] === 'number') {
+                setDlqTotal(m.dlq_count_by_city[city]);
+              }
+              if (m.topic_rates) {
+                setTopicHistory((prev) => {
+                  const next = { ...prev };
+                  for (const [k, v] of Object.entries(m.topic_rates)) {
+                    const arr = next[k] ? [...next[k], v] : [v];
+                    next[k] = arr.slice(-24);
+                  }
+                  return next;
+                });
+              }
               break;
             }
           }
@@ -147,5 +170,5 @@ export function useIonStream(city: CityId, paused: boolean): IonStreamState {
     };
   }, [city]);
 
-  return { connected, twins, hazards, chargers, actions, dlq, metrics };
+  return { connected, twins, hazards, chargers, actions, dlq, dlqTotal, topicHistory, metrics };
 }

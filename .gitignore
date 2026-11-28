@@ -24,3 +24,5 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+.playwright-mcp/
+qa-*.png

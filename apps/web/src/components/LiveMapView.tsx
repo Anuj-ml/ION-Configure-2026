@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import { MapboxOverlay } from '@deck.gl/mapbox';
-import { ArcLayer, ScatterplotLayer } from '@deck.gl/layers';
+import { ArcLayer, PathLayer, ScatterplotLayer } from '@deck.gl/layers';
 import { H3HexagonLayer } from '@deck.gl/geo-layers';
 import { cellToLatLng } from 'h3-js';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -11,17 +11,36 @@ import type { ChargerTruth, CityId, DispatchAction, HazardGeofence, VehicleTwin 
 const SIM_BASE = import.meta.env.VITE_SIM_URL || 'http://localhost:8001';
 const MAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 
-const CITY_CAMERA: Record<CityId, { center: [number, number]; zoom: number; label: string }> = {
-  bengaluru: { center: [77.648, 12.956], zoom: 12.7, label: 'Bengaluru Corridor' },
-  mumbai: { center: [72.852, 19.055], zoom: 12.3, label: 'Mumbai Corridor' },
+const CITY_CAMERA: Record<
+  CityId,
+  { center: [number, number]; bounds: [[number, number], [number, number]]; zoom: number; label: string }
+> = {
+  bengaluru: {
+    center: [77.676, 12.960],
+    bounds: [
+      [77.601, 12.911],
+      [77.751, 13.009],
+    ],
+    zoom: 12.1,
+    label: 'Bengaluru Corridor',
+  },
+  mumbai: {
+    center: [72.861, 19.063],
+    bounds: [
+      [72.816, 18.995],
+      [72.907, 19.131],
+    ],
+    zoom: 11.8,
+    label: 'Mumbai Corridor',
+  },
 };
 
 const CHAOS_BUTTONS = [
-  { id: 'single-car-bump', label: '1-Car Bump', hint: 'False-positive filter' },
-  { id: 'swarm-hazard', label: 'Swarm Hazard', hint: '3x H3 shock + handoff' },
-  { id: 'ghost-charger', label: 'Ghost Charger', hint: '0A dwell audit' },
-  { id: 'afternoon-charge-cliff', label: '2 PM Cliff', hint: 'Wave stagger + unplug' },
-  { id: 'corrupt-can-and-tunnel', label: 'Corrupt + Tunnel', hint: 'DLQ + 15s watermark' },
+  { id: 'single-car-bump', label: '1-Car Bump', hint: 'A single spike is ignored.' },
+  { id: 'swarm-hazard', label: 'Swarm Hazard', hint: '3 vans confirm a road hazard.' },
+  { id: 'ghost-charger', label: 'Ghost Charger', hint: 'A charger says available but is dead, and the fleet catches it.' },
+  { id: 'afternoon-charge-cliff', label: '2 PM Cliff', hint: 'A charging rush gets staggered.' },
+  { id: 'corrupt-can-and-tunnel', label: 'Corrupt + Tunnel', hint: 'Bad and late data is quarantined.' },
 ];
 
 interface LiveMapViewProps {
@@ -62,6 +81,7 @@ export function LiveMapView({
   const overlayRef = useRef<MapboxOverlay | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const interpRef = useRef<Record<string, InterpPos>>({});
+  const trailsRef = useRef<Record<string, [number, number][]>>({});
 
   const [search, setSearch] = useState('');
   const [layers, setLayers] = useState({
@@ -83,12 +103,18 @@ export function LiveMapView({
   const chargerList = useMemo(() => Object.values(chargers), [chargers]);
   const latestAction = actions[0] && actions[0].action_id !== dismissedActionId ? actions[0] : null;
 
-  // Track latest vehicle positions for smooth 60fps rAF interpolation
+  // Track latest vehicle positions for smooth 60fps rAF interpolation + short motion trails
   useEffect(() => {
     const now = performance.now();
     const map = interpRef.current;
+    const trails = trailsRef.current;
     for (const t of twinList) {
       const prev = map[t.vehicle_id];
+      const trail = trails[t.vehicle_id] ?? [];
+      const lastPt = trail[trail.length - 1];
+      if (!lastPt || Math.abs(lastPt[0] - t.lon) > 0.00005 || Math.abs(lastPt[1] - t.lat) > 0.00005) {
+        trails[t.vehicle_id] = [...trail, [t.lon, t.lat] as [number, number]].slice(-8);
+      }
       if (!prev) {
         map[t.vehicle_id] = {
           fromLat: t.lat,
@@ -113,9 +139,22 @@ export function LiveMapView({
       }
     }
     for (const id of Object.keys(map)) {
-      if (!twins[id]) delete map[id];
+      if (!twins[id]) {
+        delete map[id];
+        delete trails[id];
+      }
     }
   }, [twinList, twins]);
+
+  const fitCityCorridor = (map: maplibregl.Map, targetCity: CityId, duration = 900) => {
+    const cam = CITY_CAMERA[targetCity];
+    map.fitBounds(cam.bounds, {
+      padding: { top: 88, bottom: 108, left: 376, right: 64 },
+      pitch: 42,
+      bearing: -10,
+      duration,
+    });
+  };
 
   // Initialize MapLibre + deck.gl overlay once
   useEffect(() => {
@@ -126,8 +165,8 @@ export function LiveMapView({
       style: MAP_STYLE,
       center: cam.center,
       zoom: cam.zoom,
-      pitch: 46,
-      bearing: -14,
+      pitch: 42,
+      bearing: -10,
       maxPitch: 65,
       attributionControl: { compact: true },
     });
@@ -157,6 +196,7 @@ export function LiveMapView({
           map.setPaintProperty(layer.id, 'background-color', '#F1EFE9');
         }
       }
+      fitCityCorridor(map, city, 0);
     });
 
     const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
@@ -174,12 +214,12 @@ export function LiveMapView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Smooth camera transition on city switch
+  // Smooth camera transition on city switch (fit corridor bounds so all 18 vans show)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const cam = CITY_CAMERA[city];
-    map.flyTo({ center: cam.center, zoom: cam.zoom, pitch: 46, bearing: -14, duration: 1100 });
+    trailsRef.current = {};
+    fitCityCorridor(map, city, 1000);
   }, [city]);
 
   // 60fps deck.gl render loop (vans + H3 hazards + dispatch arcs)
@@ -217,6 +257,14 @@ export function LiveMapView({
           }
         }
 
+        const trailData = vansData
+          .map((v) => ({
+            id: v.vehicle_id,
+            status: v.status,
+            path: [...(trailsRef.current[v.vehicle_id] ?? []), [v.lon, v.lat] as [number, number]],
+          }))
+          .filter((t) => t.path.length >= 2);
+
         const deckLayers = [
           layers.hazards &&
             new H3HexagonLayer<HazardGeofence>({
@@ -232,6 +280,17 @@ export function LiveMapView({
               getElevation: (d) => (d.status === 'CLEARING' ? 75 : 165),
               lineWidthMinPixels: 1.5,
             }),
+          new PathLayer({
+            id: 'ion-van-trails',
+            data: trailData,
+            getPath: (d: { path: [number, number][] }) => d.path,
+            getColor: (d: { status: VehicleTwin['status'] }) =>
+              d.status === 'DEFICIT_RISK' ? [228, 106, 77, 165] : [24, 26, 24, 110],
+            getWidth: 3,
+            widthMinPixels: 2.5,
+            capRounded: true,
+            jointRounded: true,
+          }),
           layers.handoffs &&
             new ArcLayer({
               id: 'ion-dispatch-arcs',
@@ -247,13 +306,14 @@ export function LiveMapView({
             id: 'ion-vans-halo',
             data: vansData,
             radiusUnits: 'meters',
+            radiusMinPixels: 11,
             getPosition: (d) => [d.lon, d.lat],
-            getRadius: (d) => (d.status === 'DEFICIT_RISK' && layers.deficits ? 130 : 75),
+            getRadius: (d) => (d.status === 'DEFICIT_RISK' && layers.deficits ? 130 : 80),
             getFillColor: (d) => {
-              if (d.status === 'DEFICIT_RISK' && layers.deficits) return [228, 106, 77, 55];
-              if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 65];
-              if (d.is_charging) return [110, 158, 117, 60];
-              return [24, 26, 24, 28];
+              if (d.status === 'DEFICIT_RISK' && layers.deficits) return [228, 106, 77, 90];
+              if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 95];
+              if (d.is_charging) return [110, 158, 117, 95];
+              return [24, 26, 24, 55];
             },
           }),
           new ScatterplotLayer<VehicleTwin>({
@@ -261,16 +321,17 @@ export function LiveMapView({
             data: vansData,
             pickable: true,
             radiusUnits: 'meters',
+            radiusMinPixels: 8,
             stroked: true,
-            lineWidthMinPixels: 2,
+            lineWidthMinPixels: 2.5,
             getPosition: (d) => [d.lon, d.lat],
-            getRadius: 52,
-            getLineColor: [245, 244, 239, 255],
+            getRadius: 55,
+            getLineColor: [24, 26, 24, 255],
             getFillColor: (d) => {
               if (d.status === 'DEFICIT_RISK' && layers.deficits) return [228, 106, 77, 255];
               if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 255];
               if (d.is_charging) return [110, 158, 117, 255];
-              return [24, 26, 24, 255];
+              return [245, 244, 239, 255];
             },
             onClick: (info) => {
               if (info.object) onSelectVehicle(info.object.vehicle_id);
@@ -382,8 +443,8 @@ export function LiveMapView({
       {/* Full-bleed Daylight 3D Map */}
       <div ref={containerRef} className="h-full w-full" aria-label="Live fleet 3D map" />
 
-      {/* Top-Right Subtle Zoom Pill */}
-      <div className="ion-glass fixed right-5 top-4 z-20 flex items-center rounded-full p-1">
+      {/* Top-Right Map Zoom + Fit Controls (clear of top nav bar) */}
+      <div className="ion-glass fixed right-5 top-[72px] z-20 flex items-center gap-0.5 rounded-full p-1">
         <button
           type="button"
           aria-label="Zoom out"
@@ -400,12 +461,23 @@ export function LiveMapView({
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
+        <button
+          type="button"
+          aria-label="Fit corridor bounds"
+          title="Fit all 18 vans in corridor"
+          onClick={() => mapRef.current && fitCityCorridor(mapRef.current, city, 700)}
+          className="flex min-h-[30px] min-w-[30px] items-center justify-center rounded-full text-ink hover:bg-black/5 cursor-pointer"
+        >
+          <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+            <path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3" />
+          </svg>
+        </button>
       </div>
 
-      {/* Left Airy Editorial Stack */}
+      {/* Left Airy Editorial Stack (reserves gutter for left nav rail) */}
       <section
         aria-label="Fleet pulse overview"
-        className="pointer-events-none fixed left-20 top-20 z-20 flex w-[276px] flex-col gap-3"
+        className="pointer-events-none fixed left-[84px] top-[72px] z-20 flex w-[276px] flex-col gap-3"
       >
         {/* Header + Search Card */}
         <div className="pointer-events-auto ion-paper p-5">
@@ -513,10 +585,13 @@ export function LiveMapView({
                   disabled={chaosBusy !== null}
                   onClick={() => triggerChaos(btn.id, btn.label)}
                   title={btn.hint}
-                  className="flex min-h-[34px] items-center gap-1.5 rounded-xl bg-paper px-3 py-1.5 text-left text-xs font-medium text-ink border border-black/10 hover:bg-chartreuse transition-colors cursor-pointer disabled:opacity-50"
+                  className="flex max-w-[195px] flex-col items-start gap-0.5 rounded-xl bg-paper px-3 py-2 text-left text-ink border border-black/15 hover:bg-chartreuse transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  <ShieldAlert className="h-3.5 w-3.5 text-terracotta" aria-hidden="true" />
-                  <span>{chaosBusy === btn.id ? 'Injecting…' : btn.label}</span>
+                  <span className="flex items-center gap-1.5 text-xs font-semibold">
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-terracotta-ink" aria-hidden="true" />
+                    <span>{chaosBusy === btn.id ? 'Injecting…' : btn.label}</span>
+                  </span>
+                  <span className="text-[11px] leading-tight text-muted">{btn.hint}</span>
                 </button>
               ))}
             </motion.div>

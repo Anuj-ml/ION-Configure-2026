@@ -98,6 +98,7 @@ export interface DispatchAction {
 
 export interface DlqEvent {
   dlq_id: string;
+  event_ts_ms?: number;
   rejected_ts_ms: number;
   vehicle_id: string;
   city: CityId;
@@ -109,6 +110,8 @@ export interface PipelineMetrics {
   events_per_sec: number;
   e2e_latency_ms: number;
   dlq_count: number;
+  dlq_count_by_city?: Record<string, number>;
   topic_rates: Record<string, number>;
+  stage_transform_ms?: Record<string, number | null>;
   active_clients: number;
 }

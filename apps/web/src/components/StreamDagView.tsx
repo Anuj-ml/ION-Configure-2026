@@ -1,20 +1,18 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import type { DlqEvent, DispatchAction, PipelineMetrics } from '../types';
+import type { CityId, DlqEvent, DispatchAction, PipelineMetrics } from '../types';
 
-// Stage definitions — static pipeline topology
 const STAGES = [
-  { id: 'gatekeeper', label: 'Gatekeeper', sub: 'DLQ · 15s watermark', color: '#7EC8A4', topicIn: 'raw_telemetry', topicOut: 'validated_events' },
-  { id: 'swarm', label: 'H3 Swarm', sub: 'res-9 consensus · 60s', color: '#93C5FD', topicIn: 'validated_events', topicOut: 'hazard_geofences' },
-  { id: 'twin', label: 'Vehicle Twin', sub: 'physics · manifest', color: '#F59E0B', topicIn: 'validated_events', topicOut: 'vehicle_twins' },
-  { id: 'charger', label: 'Charger Truth', sub: 'audit · wave deconflict', color: '#C4B5FD', topicIn: 'raw_charger_status', topicOut: 'charger_truth' },
-  { id: 'dispatch', label: 'Dispatch Join', sub: 'multi-stream decision', color: '#E05A2B', topicIn: 'vehicle_twins', topicOut: 'dispatch_actions' },
+  { id: 'gatekeeper', label: 'Gatekeeper', sub: 'DLQ · 15s watermark', color: '#6E9E75', topicIn: 'ion.can.telemetry', topicOut: 'ion.can.telemetry' },
+  { id: 'swarm', label: 'H3 Swarm', sub: 'res-9 consensus · 60s', color: '#8D84F2', topicIn: 'ion.can.telemetry', topicOut: 'ion.hazards.geofences' },
+  { id: 'twin', label: 'Vehicle Twin', sub: 'physics · manifest', color: '#F2B544', topicIn: 'ion.can.telemetry', topicOut: 'ion.vehicle.twins' },
+  { id: 'charger', label: 'Charger Truth', sub: 'audit · wave deconflict', color: '#181A18', topicIn: 'ion.grid.chargers', topicOut: 'ion.chargers.truth' },
+  { id: 'dispatch', label: 'Dispatch Join', sub: 'multi-stream decision', color: '#E46A4D', topicIn: 'ion.vehicle.twins', topicOut: 'ion.actions.dispatch' },
 ] as const;
 
-type StageId = typeof STAGES[number]['id'];
+type StageId = (typeof STAGES)[number]['id'];
 
-// SVG sparkline from last N values
-function Sparkline({ values, color = '#7EC8A4' }: { values: number[]; color?: string }) {
+function Sparkline({ values, color = '#6E9E75' }: { values: number[]; color?: string }) {
   if (values.length < 2) return null;
   const max = Math.max(...values, 1);
   const w = 80;
@@ -24,123 +22,126 @@ function Sparkline({ values, color = '#7EC8A4' }: { values: number[]; color?: st
     .join(' ');
 
   return (
-    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
-      <polyline points={pts} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
+      <polyline points={pts} fill="none" stroke={color} strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   );
 }
 
-// Topic rate row
 function TopicRow({ name, rate, sparkValues, color }: { name: string; rate: number; sparkValues: number[]; color: string }) {
   return (
-    <div className="flex items-center gap-3 py-1.5 border-b border-muted/5 last:border-0">
-      <span className="font-mono text-[10px] text-muted w-36 truncate">{name}</span>
-      <div className="flex-1 h-1 bg-plinth rounded-full overflow-hidden">
+    <div className="flex items-center gap-3 py-1.5 border-b border-ink/10 last:border-0">
+      <span className="font-mono text-[11px] text-ink w-44 truncate">{name}</span>
+      <div className="flex-1 h-1.5 bg-stone rounded-full overflow-hidden">
         <motion.div
           className="h-full rounded-full"
           style={{ backgroundColor: color }}
           animate={{ width: `${Math.min(100, (rate / 50) * 100)}%` }}
-          transition={{ duration: 0.4 }}
+          transition={{ duration: 0.3 }}
         />
       </div>
       <Sparkline values={sparkValues} color={color} />
-      <span className="font-mono text-[11px] text-ink w-12 text-right">{rate.toFixed(1)}/s</span>
+      <span className="font-mono text-[11px] text-ink font-medium w-14 text-right tabular-nums">{rate.toFixed(1)}/s</span>
     </div>
   );
 }
 
-// DLQ event row
-function DlqRow({ event }: { event: DlqEvent }) {
-  const reason_color: Record<string, string> = {
-    BAD_SCHEMA: 'text-ember',
-    GPS_TELEPORT: 'text-amber-600',
-    LATE_TUNNEL_BACKFILL: 'text-sky-600',
-    PHYSICS_OOB: 'text-purple-600',
+function DlqRow({ event, nowMs }: { event: DlqEvent; nowMs: number }) {
+  const reasonBadge: Record<string, string> = {
+    BAD_SCHEMA: 'bg-terracotta text-ink',
+    GPS_TELEPORT: 'bg-amber text-ink',
+    LATE_TUNNEL_BACKFILL: 'bg-periwinkle text-ink',
+    PHYSICS_OOB: 'bg-ink text-paper',
   };
-  const color = reason_color[event.reject_reason] ?? 'text-muted';
-  const age = Math.floor((Date.now() - event.rejected_ts_ms) / 1000);
+  const cls = reasonBadge[event.reject_reason] ?? 'bg-stone text-ink';
+  const refTs = event.event_ts_ms ?? event.rejected_ts_ms;
+  const ageSec = Math.max(0, Math.floor((nowMs - refTs) / 1000));
 
   return (
-    <div className="flex items-center gap-2 border-b border-muted/5 py-1.5 last:border-0 text-[10px]">
-      <span className={`font-mono font-bold w-28 shrink-0 ${color}`}>{event.reject_reason}</span>
-      <span className="text-muted font-mono">{event.vehicle_id}</span>
+    <div className="flex items-center gap-2 border-b border-ink/10 py-1.5 last:border-0 text-[11px]">
+      <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold shrink-0 ${cls}`}>
+        {event.reject_reason}
+      </span>
+      <span className="text-ink font-mono">{event.vehicle_id}</span>
       <span className="flex-1" />
-      <span className="text-muted">{age}s ago</span>
+      <span className="font-mono text-muted tabular-nums">{ageSec}s ago</span>
     </div>
   );
 }
 
-// Latency waterfall from causal chain
-function LatencyWaterfall({ action }: { action: DispatchAction }) {
-  const total = action.causal_chain.reduce((s, c) => s + c.latency_ms, 0) || 1;
+function LatencyWaterfall({ action, e2eMs }: { action: DispatchAction; e2eMs: number }) {
+  const totalTransform = action.causal_chain.reduce((s, c) => s + c.latency_ms, 0) || 0.01;
   let cumulative = 0;
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       {action.causal_chain.map((step, i) => {
-        const pct = (step.latency_ms / total) * 100;
-        const offset = (cumulative / total) * 100;
+        const pct = (step.latency_ms / totalTransform) * 100;
+        const offset = (cumulative / totalTransform) * 100;
         cumulative += step.latency_ms;
         return (
-          <div key={i} className="flex items-center gap-2 text-[10px]">
-            <span className="font-mono text-muted w-16 shrink-0">{step.stage}</span>
-            <div className="relative flex-1 h-4 bg-plinth rounded">
+          <div key={i} className="flex items-center gap-2 text-[11px]">
+            <span className="font-mono text-ink w-32 shrink-0 truncate">{step.stage}</span>
+            <div className="relative flex-1 h-4 bg-stone rounded">
               <motion.div
-                className="absolute h-full rounded bg-chartreuse"
+                className="absolute h-full rounded bg-chartreuse border border-ink/30"
                 initial={{ width: 0, left: `${offset}%` }}
-                animate={{ width: `${pct}%`, left: `${offset}%` }}
-                transition={{ delay: i * 0.05, duration: 0.4 }}
+                animate={{ width: `${Math.max(4, pct)}%`, left: `${offset}%` }}
+                transition={{ delay: i * 0.04, duration: 0.3 }}
               />
             </div>
-            <span className="font-mono text-ink w-10 text-right">{step.latency_ms}ms</span>
+            <span className="font-mono text-ink w-16 text-right tabular-nums">{step.latency_ms.toFixed(2)} ms</span>
           </div>
         );
       })}
+      <div className="flex items-center justify-between pt-1 border-t border-ink/10 font-mono text-[11px]">
+        <span className="text-muted">END-TO-END (Kafka + network)</span>
+        <span className="text-ink font-semibold tabular-nums">{e2eMs} ms</span>
+      </div>
     </div>
   );
 }
 
-// Stage node card for the pipeline DAG
 function StageCard({
   stage,
   rate,
+  transformMs,
   stageIdx,
 }: {
   stage: (typeof STAGES)[number];
   rate: number;
+  transformMs: number | null | undefined;
   stageIdx: number;
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 10 }}
+      initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: stageIdx * 0.07 }}
+      transition={{ delay: stageIdx * 0.05 }}
       className="ion-paper flex flex-col gap-1 p-3 min-w-[140px] flex-1"
     >
-      <div className="flex items-center gap-2">
-        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: stage.color }} />
-        <span className="font-mono text-[11px] font-semibold text-ink">{stage.label}</span>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="h-2.5 w-2.5 rounded-full border border-ink/40" style={{ backgroundColor: stage.color }} />
+          <span className="font-mono text-[11px] font-semibold text-ink">{stage.label}</span>
+        </div>
+        <span className="rounded bg-stone px-1.5 py-0.5 font-mono text-[10px] text-ink tabular-nums">
+          {transformMs != null ? `${transformMs.toFixed(2)} ms` : '— ms'}
+        </span>
       </div>
-      <span className="text-[10px] text-muted leading-tight">{stage.sub}</span>
-      <div className="mt-1 flex items-end justify-between">
-        <span className="font-mono text-xs text-muted">{stage.topicOut}</span>
-        <motion.span
-          key={rate}
-          initial={{ scale: 1.2 }}
-          animate={{ scale: 1 }}
-          className="font-mono text-sm font-semibold"
-          style={{ color: stage.color }}
-        >
-          {rate.toFixed(0)}/s
-        </motion.span>
+      <span className="text-[11px] text-muted leading-tight">{stage.sub}</span>
+      <div className="mt-1 flex items-end justify-between gap-1">
+        <span className="font-mono text-[10px] text-muted truncate">{stage.topicOut}</span>
+        <span className="font-mono text-sm font-semibold text-ink tabular-nums">
+          {rate.toFixed(1)}/s
+        </span>
       </div>
-      {/* Mini bar */}
-      <div className="h-1 w-full overflow-hidden rounded-full bg-plinth">
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone">
         <motion.div
           className="h-full rounded-full"
           style={{ backgroundColor: stage.color }}
-          animate={{ width: `${Math.min(100, (rate / 30) * 100)}%` }}
-          transition={{ duration: 0.5 }}
+          animate={{ width: `${Math.min(100, (rate / 40) * 100)}%` }}
+          transition={{ duration: 0.3 }}
         />
       </div>
     </motion.div>
@@ -148,60 +149,81 @@ function StageCard({
 }
 
 interface Props {
+  city: CityId;
   metrics: PipelineMetrics;
   actions: DispatchAction[];
   dlqEvents: DlqEvent[];
-  // Fake sparkline history — just use last 20 values derived from current rate + noise
+  dlqTotal: number;
   topicHistory?: Record<string, number[]>;
 }
 
-export function StreamDagView({ metrics, actions, dlqEvents, topicHistory = {} }: Props) {
+export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, topicHistory = {} }: Props) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const topicNames = [
-    'raw_telemetry',
-    'validated_events',
-    'vehicle_twins',
-    'hazard_geofences',
-    'raw_charger_status',
-    'charger_truth',
-    'dispatch_actions',
-    'dlq_events',
+    'ion.can.telemetry',
+    'ion.fleet.jobs',
+    'ion.grid.chargers',
+    'ion.hazards.geofences',
+    'ion.vehicle.twins',
+    'ion.chargers.truth',
+    'ion.actions.dispatch',
+    'ion.dlq.malformed',
   ];
 
   const latestAction = useMemo(
-    () => actions.sort((a, b) => b.created_ts_ms - a.created_ts_ms)[0],
+    () => [...actions].sort((a, b) => b.created_ts_ms - a.created_ts_ms)[0],
     [actions]
   );
 
   const stageRates: Record<StageId, number> = {
-    gatekeeper: metrics.events_per_sec,
-    swarm: (metrics.topic_rates['hazard_geofences'] ?? 0),
-    twin: (metrics.topic_rates['vehicle_twins'] ?? 0),
-    charger: (metrics.topic_rates['charger_truth'] ?? 0),
-    dispatch: (metrics.topic_rates['dispatch_actions'] ?? 0),
+    gatekeeper: metrics.topic_rates['ion.can.telemetry'] ?? 0,
+    swarm: metrics.topic_rates['ion.hazards.geofences'] ?? 0,
+    twin: metrics.topic_rates['ion.vehicle.twins'] ?? 0,
+    charger: metrics.topic_rates['ion.chargers.truth'] ?? 0,
+    dispatch: metrics.topic_rates['ion.actions.dispatch'] ?? 0,
   };
 
+  const visibleDlq = dlqEvents.slice(0, 60);
+
   return (
-    <div className="flex h-full flex-col overflow-hidden pt-14">
+    <div className="flex h-full flex-col overflow-hidden">
       {/* Sub-header */}
-      <div className="flex items-center gap-4 border-b border-muted/10 bg-plinth/90 px-6 py-3 backdrop-blur-sm">
-        <p className="font-mono text-[11px] tracking-[0.12em] text-muted uppercase">⬡ Stream DAG · 5-stage Condense Pipeline</p>
-        <div className="ml-auto flex gap-4 font-mono text-[11px]">
-          <span className="text-ink">{metrics.events_per_sec.toFixed(0)} ev/s</span>
-          <span className="text-muted">{metrics.e2e_latency_ms}ms e2e</span>
-          <span className={metrics.dlq_count > 0 ? 'text-ember' : 'text-muted'}>DLQ {metrics.dlq_count}</span>
+      <div className="flex flex-wrap items-center gap-4 border-b border-ink/10 bg-paper/95 px-6 py-3">
+        <p className="font-mono text-[11px] tracking-[0.12em] text-ink uppercase font-medium">
+          :: Stream DAG · 5-Stage Condense Pipeline ({city === 'bengaluru' ? 'BLR' : 'MUM'})
+        </p>
+        <div className="ml-auto flex flex-wrap items-center gap-4 font-mono text-[11px] tabular-nums">
+          <span className="text-ink">{metrics.events_per_sec.toFixed(1)} out/s</span>
+          <span className="text-muted">E2E {metrics.e2e_latency_ms} ms (Kafka + net)</span>
+          <span className={dlqTotal > 0 ? 'rounded bg-terracotta px-1.5 py-0.5 font-semibold text-ink' : 'text-muted'}>
+            DLQ {dlqTotal}
+          </span>
         </div>
       </div>
 
       <div className="flex flex-1 flex-col gap-4 overflow-auto p-6">
         {/* Pipeline flow */}
         <div>
-          <p className="font-mono text-[10px] tracking-widest text-muted uppercase mb-2">Pipeline Stages</p>
+          <p className="font-mono text-[10px] tracking-widest text-muted uppercase mb-2">
+            Pipeline Stages (measured transform ms vs Kafka rates)
+          </p>
           <div className="flex items-stretch gap-2">
             {STAGES.map((stage, i) => (
               <div key={stage.id} className="flex items-center gap-2 flex-1 min-w-0">
-                <StageCard stage={stage} rate={stageRates[stage.id]} stageIdx={i} />
+                <StageCard
+                  stage={stage}
+                  rate={stageRates[stage.id]}
+                  transformMs={metrics.stage_transform_ms?.[stage.id]}
+                  stageIdx={i}
+                />
                 {i < STAGES.length - 1 && (
-                  <div className="shrink-0 font-mono text-muted text-lg">→</div>
+                  <div className="shrink-0 font-mono text-ink text-lg">→</div>
                 )}
               </div>
             ))}
@@ -211,10 +233,12 @@ export function StreamDagView({ metrics, actions, dlqEvents, topicHistory = {} }
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Topic throughput */}
           <div className="ion-paper p-4 lg:col-span-2">
-            <p className="font-mono text-[10px] tracking-widest text-muted uppercase mb-3">Topic Throughput</p>
+            <p className="font-mono text-[10px] tracking-widest text-muted uppercase mb-3">
+              Kafka Topic Throughput (8 / 9 budget)
+            </p>
             {topicNames.map((topic) => {
               const rate = metrics.topic_rates[topic] ?? 0;
-              const color = STAGES.find((s) => s.topicOut === topic)?.color ?? '#A09C95';
+              const color = STAGES.find((s) => s.topicOut === topic)?.color ?? '#4D504B';
               return (
                 <TopicRow
                   key={topic}
@@ -228,16 +252,21 @@ export function StreamDagView({ metrics, actions, dlqEvents, topicHistory = {} }
           </div>
 
           {/* DLQ events */}
-          <div className="ion-paper p-4 flex flex-col">
-            <p className="font-mono text-[10px] tracking-widest text-muted uppercase mb-3">
-              DLQ Events <span className="text-ember">{dlqEvents.length}</span>
-            </p>
-            {dlqEvents.length === 0 ? (
-              <p className="text-[11px] text-muted text-center mt-4">no events</p>
+          <div className="ion-paper p-4 flex flex-col max-h-[340px]">
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-mono text-[10px] tracking-widest text-muted uppercase">
+                DLQ Quarantine
+              </p>
+              <span className="font-mono text-[10px] font-semibold text-ink tabular-nums">
+                last {visibleDlq.length} of {dlqTotal}
+              </span>
+            </div>
+            {visibleDlq.length === 0 ? (
+              <p className="text-[11px] text-muted text-center mt-4">no DLQ events this session</p>
             ) : (
-              <div className="flex-1 overflow-y-auto">
-                {dlqEvents.slice(-10).reverse().map((e) => (
-                  <DlqRow key={e.dlq_id} event={e} />
+              <div className="flex-1 overflow-y-auto pr-1">
+                {visibleDlq.map((e) => (
+                  <DlqRow key={e.dlq_id} event={e} nowMs={nowMs} />
                 ))}
               </div>
             )}
@@ -247,13 +276,15 @@ export function StreamDagView({ metrics, actions, dlqEvents, topicHistory = {} }
         {/* Latency waterfall */}
         {latestAction && (
           <div className="ion-paper p-4">
-            <p className="font-mono text-[10px] tracking-widest text-muted uppercase mb-3">
-              Latency Waterfall · {latestAction.action_type}
-            </p>
-            <LatencyWaterfall action={latestAction} />
-            <p className="mt-2 font-mono text-[10px] text-muted text-right">
-              Total {latestAction.causal_chain.reduce((s, c) => s + c.latency_ms, 0)}ms
-            </p>
+            <div className="flex items-center justify-between mb-3">
+              <p className="font-mono text-[10px] tracking-widest text-muted uppercase">
+                Transform Latency Waterfall · {latestAction.action_type}
+              </p>
+              <span className="font-mono text-[10px] text-muted tabular-nums">
+                Transform sum {latestAction.causal_chain.reduce((s, c) => s + c.latency_ms, 0).toFixed(2)} ms
+              </span>
+            </div>
+            <LatencyWaterfall action={latestAction} e2eMs={metrics.e2e_latency_ms} />
           </div>
         )}
       </div>

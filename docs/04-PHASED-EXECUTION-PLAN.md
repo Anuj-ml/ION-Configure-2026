@@ -1,3 +1,5 @@
+> PARTLY SUPERSEDED — see 05-AMENDMENT-v2.md
+
 # ION — Phased Execution Plan & Git Push Gates
 
 Follow strictly in order. **Commit and `git push` to `origin` after every phase once its exit gate passes.**

@@ -81,7 +81,9 @@ def main() -> None:
     assert dlq1[0][2]["reject_reason"] == "PHYSICS_OOB"
     assert dlq2[0][2]["reject_reason"] == "LATE_TUNNEL_BACKFILL"
     assert dlq3[0][2]["reject_reason"] == "GPS_TELEPORT"
-
+    assert "event_ts_ms" in dlq2[0][2]
+    assert "stage_timings" in emits14[0][2]
+    assert "gatekeeper" in emits14[0][2]["stage_timings"]
     print("All 5 ION Condense pipeline stages OK.")
 
 

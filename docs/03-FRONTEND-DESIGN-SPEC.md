@@ -1,3 +1,5 @@
+> PARTLY SUPERSEDED — see 05-AMENDMENT-v2.md
+
 # ION — Frontend Design & Experience Specification
 
 ## 1. Visual Direction (STRICT ANTI-AI-SLOP)

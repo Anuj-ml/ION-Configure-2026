@@ -46,13 +46,13 @@ function SocGauge({ soc, soh }: { soc: number; soh: number }) {
         transition={{ duration: 0.6, ease: 'easeOut' }}
       />
       {/* Center text */}
-      <text x={cx} y={cy - 6} textAnchor="middle" className="font-mono" fill="#1A1814" fontSize="22" fontWeight="600">
+      <text x={cx} y={cy - 6} textAnchor="middle" className="font-mono" fill="#181A18" fontSize="22" fontWeight="600">
         {soc.toFixed(0)}%
       </text>
-      <text x={cx} y={cy + 12} textAnchor="middle" fill="#A09C95" fontSize="10">
+      <text x={cx} y={cy + 12} textAnchor="middle" fill="#4D504B" fontSize="10">
         SOC
       </text>
-      <text x={cx} y={cy + 26} textAnchor="middle" fill="#A09C95" fontSize="9">
+      <text x={cx} y={cy + 26} textAnchor="middle" fill="#4D504B" fontSize="9">
         SoH {soh.toFixed(0)}%
       </text>
     </svg>
@@ -150,11 +150,11 @@ function CausalChain({ action }: { action: DispatchAction }) {
   );
 }
 
-// Status pill colours
+// Status pill colours (high-contrast fill + ink text)
 const STATUS_PILL: Record<VehicleTwin['status'], string> = {
-  NOMINAL: 'bg-chartreuse/20 text-chartreuse',
-  DEFICIT_RISK: 'bg-amber-100 text-amber-700',
-  CHARGING: 'bg-sky-100 text-sky-700',
+  NOMINAL: 'bg-sage/25 text-sage-ink border border-sage/50',
+  DEFICIT_RISK: 'bg-terracotta text-ink border border-ink/20',
+  CHARGING: 'bg-chartreuse text-ink border border-ink/20',
 };
 
 interface Props {
@@ -171,12 +171,12 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
     [twins, city]
   );
 
-  // Sort by manifest deficit desc, then SOC asc
+  // Sort by energy margin ascending (most at-risk first), then SOC asc
   const sorted = useMemo(
     () =>
       [...cityTwins].sort((a, b) => {
-        if (b.manifest_deficit_kwh !== a.manifest_deficit_kwh)
-          return b.manifest_deficit_kwh - a.manifest_deficit_kwh;
+        if (a.manifest_deficit_kwh !== b.manifest_deficit_kwh)
+          return a.manifest_deficit_kwh - b.manifest_deficit_kwh;
         return a.soc_pct - b.soc_pct;
       }),
     [cityTwins]
@@ -194,7 +194,7 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
   );
 
   return (
-    <div className="flex h-full overflow-hidden pt-14">
+    <div className="flex h-full overflow-hidden">
       {/* Left: vehicle list */}
       <div className="flex w-56 flex-col border-r border-muted/10 bg-plinth/60 backdrop-blur-sm overflow-y-auto">
         <div className="sticky top-0 z-10 border-b border-muted/10 bg-plinth/90 px-3 py-2">
@@ -236,7 +236,9 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
                 {twin.status.replace('_', ' ')}
               </span>
               {twin.is_charging && (
-                <span className="font-mono text-[11px] text-chartreuse">⚡ CHARGING @ {twin.charger_id}</span>
+                <span className="rounded bg-chartreuse px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                  CHARGING @ {twin.charger_id}
+                </span>
               )}
             </div>
 
@@ -256,7 +258,7 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
                 </div>
               </div>
 
-              {/* Drain + deficit */}
+              {/* Drain + Energy Margin */}
               <div className="ion-paper p-4 lg:col-span-2">
                 <div className="flex items-start justify-between">
                   <div>
@@ -266,10 +268,22 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="font-mono text-[10px] tracking-widest text-muted uppercase">Manifest Deficit</p>
-                    <p className={`mt-0.5 text-2xl font-light ${twin.manifest_deficit_kwh > 0 ? 'text-ember' : 'text-chartreuse'}`}>
-                      {twin.manifest_deficit_kwh > 0 ? '+' : ''}{twin.manifest_deficit_kwh.toFixed(1)}{' '}
+                    <p
+                      className="font-mono text-[10px] tracking-widest text-muted uppercase"
+                      title="Manifest = remaining delivery stops & route kWh required"
+                    >
+                      Energy Margin
+                    </p>
+                    <p
+                      className={`mt-0.5 text-2xl font-medium tabular-nums ${
+                        twin.manifest_deficit_kwh >= 0 ? 'text-sage-ink' : 'text-terracotta-ink'
+                      }`}
+                    >
+                      {twin.manifest_deficit_kwh >= 0 ? '+' : ''}{twin.manifest_deficit_kwh.toFixed(1)}{' '}
                       <span className="text-sm text-muted">kWh</span>
+                    </p>
+                    <p className="text-[10px] text-muted">
+                      Manifest = remaining stops &amp; route kWh required
                     </p>
                   </div>
                 </div>
@@ -278,11 +292,13 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
 
                 {/* Stops at risk */}
                 {twin.stops_at_risk.length > 0 && (
-                  <div className="mt-3 rounded-lg bg-ember/10 p-2">
-                    <p className="font-mono text-[10px] text-ember uppercase tracking-wide mb-1">Stops at Risk</p>
+                  <div className="mt-3 rounded-lg bg-terracotta/15 border border-terracotta/40 p-2">
+                    <p className="font-mono text-[10px] text-terracotta-ink font-semibold uppercase tracking-wide mb-1">
+                      Stops at Risk
+                    </p>
                     <div className="flex flex-wrap gap-1">
                       {twin.stops_at_risk.map((s) => (
-                        <span key={s} className="rounded bg-ember/20 px-1.5 py-0.5 font-mono text-[10px] text-ember">
+                        <span key={s} className="rounded bg-terracotta px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink">
                           {s}
                         </span>
                       ))}
@@ -293,14 +309,21 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
                 {/* Aggression score */}
                 <div className="mt-3 flex items-center gap-2 text-[11px]">
                   <span className="text-muted">Driver aggression:</span>
-                  <div className="flex-1 h-1.5 bg-plinth rounded-full overflow-hidden">
-                    <motion.div
-                      className="h-full rounded-full bg-ember"
-                      animate={{ width: `${twin.driver_aggression_score * 100}%` }}
-                      transition={{ duration: 0.4 }}
+                  <div className="flex-1 h-2 bg-stone border border-ink/15 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        twin.driver_aggression_score >= 0.65
+                          ? 'bg-terracotta'
+                          : twin.driver_aggression_score >= 0.4
+                            ? 'bg-amber'
+                            : 'bg-sage'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, twin.driver_aggression_score * 100))}%` }}
                     />
                   </div>
-                  <span className="font-mono text-ink">{(twin.driver_aggression_score * 100).toFixed(0)}/100</span>
+                  <span className="font-mono text-ink tabular-nums">
+                    {(twin.driver_aggression_score * 100).toFixed(0)}% ({twin.driver_aggression_score.toFixed(2)})
+                  </span>
                 </div>
               </div>
             </div>

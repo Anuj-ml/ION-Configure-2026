@@ -2,16 +2,16 @@ import { motion, AnimatePresence } from 'framer-motion';
 import type { ChargerTruth, WaveSlot, CityId } from '../types';
 
 const STATUS_COLOR: Record<WaveSlot['status'], string> = {
-  SCHEDULED: 'bg-sky-200 text-sky-900',
-  CHARGING: 'bg-chartreuse text-ink',
-  UNPLUG_NOW: 'bg-ember text-white',
+  SCHEDULED: 'bg-periwinkle/25 text-ink border border-periwinkle/40',
+  CHARGING: 'bg-chartreuse text-ink border border-ink/20',
+  UNPLUG_NOW: 'bg-terracotta text-ink border border-ink/20',
 };
 
 const VERIFIED_BADGE: Record<ChargerTruth['verified_status'], string> = {
-  VERIFIED: 'bg-chartreuse/20 text-chartreuse border border-chartreuse/40',
-  SUSPECT: 'bg-amber-100 text-amber-700 border border-amber-300',
-  GHOST: 'bg-ember/20 text-ember border border-ember/40',
-  DERATED: 'bg-muted/20 text-muted border border-muted/40',
+  VERIFIED: 'bg-sage/25 text-sage-ink border border-sage/50',
+  SUSPECT: 'bg-amber/30 text-ink border border-amber',
+  GHOST: 'bg-terracotta text-ink border border-ink/20',
+  DERATED: 'bg-amber/40 text-ink border border-ink/20',
 };
 
 function SlotBlock({ slot }: { slot: WaveSlot }) {
@@ -69,9 +69,9 @@ function HubColumn({ hub }: { hub: ChargerTruth }) {
           <span>{hub.bays_occupied}/{hub.bays_total} bays</span>
         </div>
         {/* Occupancy bar */}
-        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-plinth">
+        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-stone">
           <motion.div
-            className={`h-full rounded-full ${occupancyPct >= 80 ? 'bg-ember' : 'bg-chartreuse'}`}
+            className={`h-full rounded-full ${occupancyPct >= 80 ? 'bg-terracotta' : 'bg-sage'}`}
             animate={{ width: `${occupancyPct}%` }}
             transition={{ duration: 0.4 }}
           />
@@ -124,28 +124,29 @@ export function ChargeWavesView({ city, chargers }: Props) {
   );
 
   return (
-    <div className="flex h-full flex-col overflow-hidden pt-14">
+    <div className="flex h-full flex-col overflow-hidden">
       {/* Sub-header */}
-      <div className="flex items-center gap-4 border-b border-muted/10 bg-plinth/90 px-6 py-3 backdrop-blur-sm">
-        <p className="font-mono text-[11px] tracking-[0.12em] text-muted uppercase">
-          ⚡ Charge Waves · {city === 'bengaluru' ? 'BLR' : 'MUM'}
-        </p>
+      <div className="flex flex-wrap items-center gap-4 border-b border-ink/10 bg-paper/95 px-6 py-3">
+        <div>
+          <p className="font-mono text-[11px] tracking-[0.12em] text-ink uppercase font-medium">
+            :: Charge Waves · {city === 'bengaluru' ? 'BLR' : 'MUM'}
+          </p>
+          <p className="text-[11px] text-muted">
+            Wave = 60-min staggered charger arrival schedule · Splash charge = quick top-up skipping slow &gt;80% taper
+          </p>
+        </div>
         <div className="flex gap-3 text-[11px]">
-          <span className="text-ink">{totalSlots} slots</span>
+          <span className="text-ink font-mono">{totalSlots} slots</span>
           {plugNow > 0 && (
-            <motion.span
-              animate={{ opacity: [1, 0.4, 1] }}
-              transition={{ repeat: Infinity, duration: 1.2 }}
-              className="font-semibold text-ember"
-            >
+            <span className="rounded bg-terracotta px-2 py-0.5 font-mono font-semibold text-ink">
               {plugNow} UNPLUG NOW
-            </motion.span>
+            </span>
           )}
         </div>
-        <div className="ml-auto flex gap-3 text-[10px] text-muted">
-          <span className="flex items-center gap-1"><span className="inline-block h-2 w-2 rounded-sm bg-chartreuse" /> Charging</span>
-          <span className="flex items-center gap-1"><span className="inline-block h-2 w-2 rounded-sm bg-sky-200" /> Scheduled</span>
-          <span className="flex items-center gap-1"><span className="inline-block h-2 w-2 rounded-sm bg-ember" /> Unplug Now</span>
+        <div className="ml-auto flex gap-3 text-[11px] text-ink">
+          <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-sm bg-chartreuse border border-ink/30" /> Charging</span>
+          <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-sm bg-periwinkle border border-ink/30" /> Scheduled</span>
+          <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-sm bg-terracotta border border-ink/30" /> Unplug Now</span>
         </div>
       </div>
 

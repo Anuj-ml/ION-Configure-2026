@@ -86,18 +86,33 @@ class IonPipeline:
 
     def process_can(self, evt: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
         out: list[tuple[str, str, dict[str, Any]]] = []
-        t0 = time.perf_counter()
+        t_in_1 = time.time() * 1000.0
+        ns0 = time.perf_counter_ns()
 
         # --- Stage 1: Gatekeeper, DLQ & 15s Watermark ---
         reject = self._validate_can(evt)
+        ns1 = time.perf_counter_ns()
+        t_out_1 = t_in_1 + (ns1 - ns0) / 1_000_000.0
         if reject is not None:
             vid = str(evt.get("vehicle_id") or "UNKNOWN")
+            try:
+                evt_ts = int(evt.get("event_ts_ms"))
+            except (TypeError, ValueError):
+                evt_ts = int(t_out_1)
             dlq_doc = {
                 "dlq_id": f"dlq_{uuid.uuid4().hex[:8]}",
-                "rejected_ts_ms": int(time.time() * 1000),
+                "event_ts_ms": evt_ts,
+                "rejected_ts_ms": int(t_out_1),
                 "vehicle_id": vid,
                 "city": evt.get("city", "bengaluru"),
                 "reject_reason": reject,
+                "stage_timings": {
+                    "gatekeeper": {
+                        "ts_in_ms": round(t_in_1, 3),
+                        "ts_out_ms": round(t_out_1, 3),
+                        "transform_ms": round((ns1 - ns0) / 1_000_000.0, 3),
+                    }
+                },
                 "raw": evt,
             }
             out.append(("dlq", vid, dlq_doc))
@@ -110,7 +125,8 @@ class IonPipeline:
         prev = self.last_valid_by_vid.get(vid)
 
         # --- Stage 2: H3 Swarm Hazard Consensus ---
-        t2 = time.perf_counter()
+        t_in_2 = time.time() * 1000.0
+        ns2 = time.perf_counter_ns()
         cell = h3.latlng_to_cell(evt["lat"], evt["lon"], 9)
         is_anomaly = evt["z_shock_g"] >= 1.8 or (bool(evt["abs_active"]) and bool(evt["harsh_brake"]))
         new_hazard: dict[str, Any] | None = None
@@ -138,7 +154,6 @@ class IonPipeline:
                     }
                     self.hazards[cell] = haz
                     new_hazard = haz
-                    out.append(("hazards", cell, haz))
                 else:
                     existing["confirming_vehicles"] = sorted(set(existing["confirming_vehicles"]) | set(win.keys()))
                     existing["expires_ts_ms"] = ts_ms + 180_000
@@ -158,28 +173,49 @@ class IonPipeline:
             if haz["status"] in ("ACTIVE", "CLEARING") and ts_ms >= haz["expires_ts_ms"]:
                 haz["status"] = "EXPIRED"
                 out.append(("hazards", h_cell, haz))
-        s2_ms = max(1, int((time.perf_counter() - t2) * 1000))
+        ns2_end = time.perf_counter_ns()
+        s2_ms = round((ns2_end - ns2) / 1_000_000.0, 3)
+        t_out_2 = t_in_2 + s2_ms
 
         # --- Stage 3: Vehicle Energy Twin & Manifest Closure ---
-        t3 = time.perf_counter()
+        t_in_3 = time.time() * 1000.0
+        ns3 = time.perf_counter_ns()
         twin = self._compute_twin(evt, prev, city, ts_ms)
         self.twins_by_vid[vid] = twin
         self.last_valid_by_vid[vid] = evt
-        out.append(("twins", vid, twin))
-        s3_ms = max(1, int((time.perf_counter() - t3) * 1000))
+        ns3_end = time.perf_counter_ns()
+        s3_ms = round((ns3_end - ns3) / 1_000_000.0, 3)
+        t_out_3 = t_in_3 + s3_ms
 
         # --- Stage 4: Passive Charger Truth & Wave Deconflicter ---
-        t4 = time.perf_counter()
+        t_in_4 = time.time() * 1000.0
+        ns4 = time.perf_counter_ns()
         flipped_chargers, unplug_candidates = self._update_charger_truth(evt, ts_ms)
+        ns4_end = time.perf_counter_ns()
+        s4_ms = round((ns4_end - ns4) / 1_000_000.0, 3)
+        t_out_4 = t_in_4 + s4_ms
+
+        s1_ms = round((ns1 - ns0) / 1_000_000.0, 3)
+        base_timings = {
+            "gatekeeper": {"ts_in_ms": round(t_in_1, 3), "ts_out_ms": round(t_out_1, 3), "transform_ms": s1_ms},
+            "swarm": {"ts_in_ms": round(t_in_2, 3), "ts_out_ms": round(t_out_2, 3), "transform_ms": s2_ms},
+            "twin": {"ts_in_ms": round(t_in_3, 3), "ts_out_ms": round(t_out_3, 3), "transform_ms": s3_ms},
+            "charger": {"ts_in_ms": round(t_in_4, 3), "ts_out_ms": round(t_out_4, 3), "transform_ms": s4_ms},
+        }
+        if new_hazard is not None:
+            new_hazard["stage_timings"] = {k: base_timings[k] for k in ("gatekeeper", "swarm")}
+            out.append(("hazards", cell, new_hazard))
+        twin["stage_timings"] = {k: base_timings[k] for k in ("gatekeeper", "twin")}
+        out.append(("twins", vid, twin))
         for cid in flipped_chargers:
             truth = self._build_charger_truth(cid)
+            truth["stage_timings"] = {k: base_timings[k] for k in ("gatekeeper", "charger")}
             self.chargers_truth[cid] = truth
             out.append(("chargers_truth", cid, truth))
-        s4_ms = max(1, int((time.perf_counter() - t4) * 1000))
 
         # --- Stage 5: Multi-Stream Decision Join ---
-        t5 = time.perf_counter()
-        s1_ms = max(1, int((t2 - t0) * 1000))
+        t_in_5 = time.time() * 1000.0
+        ns5 = time.perf_counter_ns()
         targets = [twin]
         if new_hazard is not None or flipped_chargers:
             for other in self.twins_by_vid.values():
@@ -192,7 +228,9 @@ class IonPipeline:
                 flipped_chargers=flipped_chargers,
                 unplug_candidates=unplug_candidates if target is twin else [],
                 ts_ms=ts_ms,
-                latencies=(s1_ms, s2_ms, s3_ms, s4_ms, t5),
+                latencies=(s1_ms, s2_ms, s3_ms, s4_ms, ns5),
+                base_timings=base_timings,
+                t_in_5=t_in_5,
             )
             for act in actions:
                 out.append(("dispatch", act["action_id"], act))
@@ -473,19 +511,25 @@ class IonPipeline:
         flipped_chargers: set[str],
         unplug_candidates: list[tuple[str, str]],
         ts_ms: int,
-        latencies: tuple[int, int, int, int, float],
+        latencies: tuple[float, float, float, float, int],
+        base_timings: dict[str, dict[str, float]] | None = None,
+        t_in_5: float | None = None,
     ) -> list[dict[str, Any]]:
         actions: list[dict[str, Any]] = []
-        s1_ms, s2_ms, s3_ms, s4_ms, t5 = latencies
+        s1_ms, s2_ms, s3_ms, s4_ms, ns5 = latencies
         city = twin["city"]
         vid = twin["vehicle_id"]
+        if t_in_5 is None:
+            t_in_5 = time.time() * 1000.0
 
         # Unplug directives during wave pressure
         for cid, u_vid in unplug_candidates:
             truth = self.chargers_truth.get(cid, {})
             if len(truth.get("wave_slots", [])) >= 2 and ts_ms - self.last_unplug_ms.get(u_vid, 0) >= DISPATCH_COOLDOWN_MS:
                 self.last_unplug_ms[u_vid] = ts_ms
-                s5_ms = max(1, int((time.perf_counter() - t5) * 1000))
+                s5_ms = round((time.perf_counter_ns() - ns5) / 1_000_000.0, 3)
+                timings = dict(base_timings or {})
+                timings["dispatch"] = {"ts_in_ms": round(t_in_5, 3), "ts_out_ms": round(t_in_5 + s5_ms, 3), "transform_ms": s5_ms}
                 actions.append({
                     "action_id": f"act_{uuid.uuid4().hex[:6]}",
                     "created_ts_ms": ts_ms,
@@ -500,6 +544,7 @@ class IonPipeline:
                     "est_sla_saved_min": 14,
                     "est_cost_avoided_inr": 620,
                     "summary": f"Unplug {u_vid} at {cid} — minimum viable SOC met; bay needed for incoming wave",
+                    "stage_timings": timings,
                     "causal_chain": [
                         {"stage": "GATEKEEPER", "label": "Validated CAN frame", "latency_ms": s1_ms},
                         {"stage": "CHARGER_TRUTH", "label": f"Bay queue >= 2 at {cid}", "latency_ms": s4_ms},
@@ -539,7 +584,7 @@ class IonPipeline:
         charge_min = max(6, int(round((needed_kwh / best_hub["effective_kw"]) * 60.0)))
 
         self.last_dispatch_ms[vid] = ts_ms
-        s5_ms = max(1, int((time.perf_counter() - t5) * 1000))
+        s5_ms = round((time.perf_counter_ns() - ns5) / 1_000_000.0, 3)
 
         if deficit > -2.0:
             act_type = "ADVISORY"
@@ -568,10 +613,13 @@ class IonPipeline:
 
         chain = [
             {"stage": "SWARM_CONSENSUS", "label": f"Active hazards checked ({city})", "latency_ms": s2_ms},
-            {"stage": "MANIFEST_CLOSURE", "label": f"{vid} {deficit:+.1f} kWh deficit (detour +{twin['detour_km']:.0f}km)", "latency_ms": s3_ms},
+            {"stage": "MANIFEST_CLOSURE", "label": f"{vid} {deficit:+.1f} kWh margin (detour +{twin['detour_km']:.0f}km)", "latency_ms": s3_ms},
             {"stage": "CHARGER_TRUTH", "label": f"Skipped {skipped_ghost} (GHOST); chose {best_hub['charger_id']}" if skipped_ghost else f"Verified {best_hub['charger_id']} ({best_hub['effective_kw']} kW)", "latency_ms": s4_ms},
             {"stage": "WAVE_DISPATCH", "label": f"{act_type} ({charge_min}m -> {target_soc}%)", "latency_ms": s5_ms},
         ]
+
+        timings = dict(base_timings or {})
+        timings["dispatch"] = {"ts_in_ms": round(t_in_5, 3), "ts_out_ms": round(t_in_5 + s5_ms, 3), "transform_ms": s5_ms}
 
         actions.append({
             "action_id": f"act_{uuid.uuid4().hex[:6]}",
@@ -587,6 +635,7 @@ class IonPipeline:
             "est_sla_saved_min": sla_min,
             "est_cost_avoided_inr": cost_inr,
             "summary": summary,
+            "stage_timings": timings,
             "causal_chain": chain,
         })
         return actions

@@ -36,6 +36,7 @@ export function App() {
         paused={paused}
         onTogglePause={() => setPaused((p) => !p)}
         connected={stream.connected}
+        dlqCount={stream.dlqTotal}
         metrics={stream.metrics}
       />
 
@@ -52,24 +53,31 @@ export function App() {
           }}
         />
       )}
-      {view === 'waves' && (
-        <ChargeWavesView city={city} chargers={stream.chargers} />
-      )}
-      {view === 'twin' && (
-        <VehicleTwinView
-          city={city}
-          twins={stream.twins}
-          actions={stream.actions}
-          selectedVehicleId={selectedVehicleId}
-          onSelectVehicle={setSelectedVehicleId}
-        />
-      )}
-      {view === 'dag' && (
-        <StreamDagView
-          metrics={stream.metrics}
-          actions={stream.actions}
-          dlqEvents={stream.dlq}
-        />
+      {view !== 'map' && (
+        <div className="h-full w-full pl-[76px] pt-[64px]">
+          {view === 'waves' && (
+            <ChargeWavesView city={city} chargers={stream.chargers} />
+          )}
+          {view === 'twin' && (
+            <VehicleTwinView
+              city={city}
+              twins={stream.twins}
+              actions={stream.actions}
+              selectedVehicleId={selectedVehicleId}
+              onSelectVehicle={setSelectedVehicleId}
+            />
+          )}
+          {view === 'dag' && (
+            <StreamDagView
+              city={city}
+              metrics={stream.metrics}
+              actions={stream.actions}
+              dlqEvents={stream.dlq}
+              dlqTotal={stream.dlqTotal}
+              topicHistory={stream.topicHistory}
+            />
+          )}
+        </div>
       )}
     </div>
   );

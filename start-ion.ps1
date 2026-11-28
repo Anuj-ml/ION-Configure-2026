@@ -1,4 +1,4 @@
-﻿# ION Swarm Mobility — 1-click startup
+# ION Swarm Mobility — 1-click startup
 # Usage: .\start-ion.ps1
 # Starts simulator (8001), ws-bridge (8000), and opens the web UI (5173)
 

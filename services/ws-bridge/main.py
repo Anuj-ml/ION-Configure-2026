@@ -25,6 +25,12 @@ TOPIC_MAP = {
     f"{PREFIX}ion.actions.dispatch": "DISPATCH_ACTION",
     f"{PREFIX}ion.dlq.malformed": "DLQ_EVENT",
 }
+INPUT_METER_TOPICS = [
+    f"{PREFIX}ion.can.telemetry",
+    f"{PREFIX}ion.fleet.jobs",
+    f"{PREFIX}ion.grid.chargers",
+]
+ALL_METERED_TOPICS = list(TOPIC_MAP.keys()) + INPUT_METER_TOPICS
 
 
 class BridgeState:
@@ -34,21 +40,39 @@ class BridgeState:
         self.chargers: dict[str, dict[str, Any]] = {}
         self.actions: deque[dict[str, Any]] = deque(maxlen=40)
         self.dlq: deque[dict[str, Any]] = deque(maxlen=60)
+        self.dlq_by_city: dict[str, deque[dict[str, Any]]] = {
+            "bengaluru": deque(maxlen=60),
+            "mumbai": deque(maxlen=60),
+        }
         self.dlq_total = 0
+        self.dlq_total_by_city: dict[str, int] = {"bengaluru": 0, "mumbai": 0}
         self.clients: dict[WebSocket, str] = {}
         self.msg_timestamps: deque[float] = deque(maxlen=2000)
-        self.topic_timestamps: dict[str, deque[float]] = {t: deque(maxlen=600) for t in TOPIC_MAP}
+        self.topic_timestamps: dict[str, deque[float]] = {t: deque(maxlen=600) for t in ALL_METERED_TOPICS}
         self.latencies: deque[int] = deque(maxlen=200)
+        self.stage_latencies: dict[str, deque[float]] = {
+            s: deque(maxlen=60) for s in ("gatekeeper", "swarm", "twin", "charger", "dispatch")
+        }
+
+    def record_input_topic(self, topic: str) -> None:
+        if topic in self.topic_timestamps:
+            self.topic_timestamps[topic].append(time.time())
 
     def apply(self, topic: str, payload: dict[str, Any]) -> dict[str, Any]:
         now = time.time()
         now_ms = int(now * 1000)
         self.msg_timestamps.append(now)
-        self.topic_timestamps[topic].append(now)
+        self.topic_timestamps.setdefault(topic, deque(maxlen=600)).append(now)
 
         src_ts = payload.get("event_ts_ms") or payload.get("created_ts_ms") or payload.get("spawned_ts_ms") or payload.get("rejected_ts_ms") or now_ms
         e2e_ms = max(1, min(5000, now_ms - int(src_ts)))
         self.latencies.append(e2e_ms)
+
+        timings = payload.get("stage_timings")
+        if isinstance(timings, dict):
+            for st_key, st_val in timings.items():
+                if st_key in self.stage_latencies and isinstance(st_val, dict) and "transform_ms" in st_val:
+                    self.stage_latencies[st_key].append(float(st_val["transform_ms"]))
 
         ftype = TOPIC_MAP[topic]
         if ftype == "TWIN_UPDATE":
@@ -62,6 +86,9 @@ class BridgeState:
         elif ftype == "DLQ_EVENT":
             self.dlq.appendleft(payload)
             self.dlq_total += 1
+            c = str(payload.get("city") or "bengaluru")
+            self.dlq_by_city.setdefault(c, deque(maxlen=60)).appendleft(payload)
+            self.dlq_total_by_city[c] = self.dlq_total_by_city.get(c, 0) + 1
 
         return {
             "type": ftype,
@@ -84,12 +111,18 @@ class BridgeState:
             short = t.replace(PREFIX, "")
             topic_rates[short] = round(len(q) / 2.0, 1)
 
-        avg_lat = int(sum(self.latencies) / len(self.latencies)) if self.latencies else 18
+        avg_lat = int(sum(self.latencies) / len(self.latencies)) if self.latencies else 0
+        stage_transform_ms = {
+            s: round(sum(q) / len(q), 2) if q else None
+            for s, q in self.stage_latencies.items()
+        }
         return {
             "events_per_sec": ev_s,
             "e2e_latency_ms": avg_lat,
             "dlq_count": self.dlq_total,
+            "dlq_count_by_city": dict(self.dlq_total_by_city),
             "topic_rates": topic_rates,
+            "stage_transform_ms": stage_transform_ms,
             "active_clients": len(self.clients),
         }
 
@@ -97,13 +130,15 @@ class BridgeState:
         def match(d: dict[str, Any]) -> bool:
             return city == "all" or d.get("city") == city
 
+        dlq_list = list(self.dlq) if city == "all" else list(self.dlq_by_city.get(city, []))
         return {
             "city": city,
             "twins": [v for v in self.twins.values() if match(v)],
             "hazards": [v for v in self.hazards.values() if match(v) and v.get("status") != "EXPIRED"],
             "chargers": [v for v in self.chargers.values() if match(v)],
             "actions": [a for a in self.actions if match(a)],
-            "dlq": [d for d in self.dlq if match(d)],
+            "dlq": dlq_list,
+            "dlq_total": self.dlq_total if city == "all" else self.dlq_total_by_city.get(city, 0),
             "metrics": self.metrics(),
         }
 
@@ -145,15 +180,19 @@ async def lifespan(_: FastAPI):
             "group.id": os.getenv("BRIDGE_GROUP_ID", f"{PREFIX}ion-ws-bridge-{uuid.uuid4().hex[:6]}"),
             "auto.offset.reset": "latest",
         })
-        consumer.subscribe(list(TOPIC_MAP.keys()))
+        consumer.subscribe(ALL_METERED_TOPICS)
         try:
             while not stop.is_set():
                 msg = consumer.poll(0.1)
                 if msg is None or msg.error():
                     continue
+                t = msg.topic()
+                if t not in TOPIC_MAP:
+                    state.record_input_topic(t)
+                    continue
                 try:
                     payload = json.loads(msg.value().decode("utf-8"))
-                    frame = state.apply(msg.topic(), payload)
+                    frame = state.apply(t, payload)
                     asyncio.run_coroutine_threadsafe(broadcast(frame), loop)
                 except Exception:
                     continue
