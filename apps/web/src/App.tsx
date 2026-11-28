@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { LiveMapView } from './components/LiveMapView';
+import { ChargeWavesView } from './components/ChargeWavesView';
+import { VehicleTwinView } from './components/VehicleTwinView';
+import { StreamDagView } from './components/StreamDagView';
 import { NavShell } from './components/NavShell';
 import { useIonStream } from './hooks/useIonStream';
 import type { CityId, ViewId } from './types';
@@ -36,7 +39,7 @@ export function App() {
         metrics={stream.metrics}
       />
 
-      {view === 'map' ? (
+      {view === 'map' && (
         <LiveMapView
           city={city}
           twins={stream.twins}
@@ -48,20 +51,25 @@ export function App() {
             setView('twin');
           }}
         />
-      ) : (
-        <main className="flex h-full w-full items-center justify-center p-10">
-          <div className="ion-paper max-w-md p-6 text-center">
-            <p className="font-mono text-[11px] tracking-[0.12em] text-muted uppercase">
-              :: PHASE 4 VIEW ({view.toUpperCase()})
-            </p>
-            <h1 className="mt-2 text-2xl font-normal text-ink">
-              {VIEW_TITLES[view].split(' | ')[0]}
-            </h1>
-            <p className="mt-2 text-sm text-muted">
-              Stream hydrated ({Object.keys(stream.twins).length} vans, {Object.keys(stream.chargers).length} hubs, {stream.actions.length} dispatches). Selected: {selectedVehicleId}.
-            </p>
-          </div>
-        </main>
+      )}
+      {view === 'waves' && (
+        <ChargeWavesView city={city} chargers={stream.chargers} />
+      )}
+      {view === 'twin' && (
+        <VehicleTwinView
+          city={city}
+          twins={stream.twins}
+          actions={stream.actions}
+          selectedVehicleId={selectedVehicleId}
+          onSelectVehicle={setSelectedVehicleId}
+        />
+      )}
+      {view === 'dag' && (
+        <StreamDagView
+          metrics={stream.metrics}
+          actions={stream.actions}
+          dlqEvents={stream.dlq}
+        />
       )}
     </div>
   );
