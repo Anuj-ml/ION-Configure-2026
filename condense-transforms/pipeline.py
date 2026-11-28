@@ -1,0 +1,591 @@
+"""ION 5-stage stateful streaming pipeline (executed inside Condense)."""
+import math
+import os
+import time
+import uuid
+from typing import Any
+
+import h3
+
+REQUIRED_CAN_KEYS = (
+    "event_id",
+    "event_ts_ms",
+    "city",
+    "vehicle_id",
+    "lat",
+    "lon",
+    "heading",
+    "speed_kmh",
+    "road_grade_pct",
+    "z_shock_g",
+    "abs_active",
+    "harsh_brake",
+    "soc_pct",
+    "pack_voltage_v",
+    "pack_current_a",
+    "pack_temp_c",
+    "ac_load_kw",
+    "is_charging",
+)
+
+GHOST_DWELL_MS = int(os.getenv("GHOST_DWELL_MS", "6000"))
+DERATE_MS = int(os.getenv("DERATE_MS", "8000"))
+DISPATCH_COOLDOWN_MS = int(os.getenv("DISPATCH_COOLDOWN_MS", "10000"))
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+class IonPipeline:
+    """Self-contained 5-stage Condense stream processor."""
+
+    def __init__(self) -> None:
+        self.max_ts_by_vid: dict[str, int] = {}
+        self.last_valid_by_vid: dict[str, dict[str, Any]] = {}
+        self.aggression_hist: dict[str, list[tuple[int, float]]] = {}
+        self.jobs_by_vid: dict[str, dict[str, Any]] = {}
+        self.twins_by_vid: dict[str, dict[str, Any]] = {}
+
+        # Stage 2: H3 hazard consensus
+        self.shock_window: dict[str, dict[str, int]] = {}  # h3 -> {vid: ts_ms}
+        self.hazards: dict[str, dict[str, Any]] = {}  # h3 -> hazard_doc
+        self.clear_streaks: dict[str, int] = {}
+
+        # Stage 4: Charger truth & wave schedule
+        self.chargers_api: dict[str, dict[str, Any]] = {}
+        self.chargers_truth: dict[str, dict[str, Any]] = {}
+        self.dwell_tracker: dict[tuple[str, str], dict[str, Any]] = {}  # (chg_id, vid) -> state
+        self.ghost_evidence: dict[str, set[str]] = {}  # chg_id -> {vid}
+        self.derate_tracker: dict[str, dict[str, Any]] = {}  # chg_id -> state
+
+        # Stage 5: Dispatch cooldowns
+        self.last_dispatch_ms: dict[str, int] = {}
+        self.last_unplug_ms: dict[str, int] = {}
+
+    def process_job(self, job: dict[str, Any]) -> None:
+        vid = job.get("vehicle_id")
+        if vid:
+            self.jobs_by_vid[vid] = job
+
+    def process_charger(self, chg: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+        cid = chg.get("charger_id")
+        if not cid:
+            return []
+        if "h3_index" not in chg:
+            chg["h3_index"] = h3.latlng_to_cell(chg["lat"], chg["lon"], 9)
+        self.chargers_api[cid] = chg
+        truth = self._build_charger_truth(cid)
+        self.chargers_truth[cid] = truth
+        return [("chargers_truth", cid, truth)]
+
+    def process_can(self, evt: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+        out: list[tuple[str, str, dict[str, Any]]] = []
+        t0 = time.perf_counter()
+
+        # --- Stage 1: Gatekeeper, DLQ & 15s Watermark ---
+        reject = self._validate_can(evt)
+        if reject is not None:
+            vid = str(evt.get("vehicle_id") or "UNKNOWN")
+            dlq_doc = {
+                "dlq_id": f"dlq_{uuid.uuid4().hex[:8]}",
+                "rejected_ts_ms": int(time.time() * 1000),
+                "vehicle_id": vid,
+                "city": evt.get("city", "bengaluru"),
+                "reject_reason": reject,
+                "raw": evt,
+            }
+            out.append(("dlq", vid, dlq_doc))
+            return out
+
+        vid = evt["vehicle_id"]
+        city = evt["city"]
+        ts_ms = int(evt["event_ts_ms"])
+        self.max_ts_by_vid[vid] = max(self.max_ts_by_vid.get(vid, ts_ms), ts_ms)
+        prev = self.last_valid_by_vid.get(vid)
+
+        # --- Stage 2: H3 Swarm Hazard Consensus ---
+        t2 = time.perf_counter()
+        cell = h3.latlng_to_cell(evt["lat"], evt["lon"], 9)
+        is_anomaly = evt["z_shock_g"] >= 1.8 or (bool(evt["abs_active"]) and bool(evt["harsh_brake"]))
+        new_hazard: dict[str, Any] | None = None
+
+        if is_anomaly:
+            win = self.shock_window.setdefault(cell, {})
+            win[vid] = ts_ms
+            # prune > 60s
+            win = {k: v for k, v in win.items() if ts_ms - v <= 60_000}
+            self.shock_window[cell] = win
+            self.clear_streaks[cell] = 0
+            if len(win) >= 3:
+                existing = self.hazards.get(cell)
+                if existing is None or existing["status"] != "ACTIVE":
+                    haz = {
+                        "hazard_id": f"haz_{cell[:8]}",
+                        "h3_index": cell,
+                        "city": city,
+                        "hazard_type": "FLOOD_OR_POTHOLE",
+                        "severity": round(min(0.98, 0.72 + 0.04 * len(win)), 2),
+                        "confirming_vehicles": sorted(win.keys()),
+                        "spawned_ts_ms": ts_ms,
+                        "expires_ts_ms": ts_ms + 180_000,
+                        "status": "ACTIVE",
+                    }
+                    self.hazards[cell] = haz
+                    new_hazard = haz
+                    out.append(("hazards", cell, haz))
+                else:
+                    existing["confirming_vehicles"] = sorted(set(existing["confirming_vehicles"]) | set(win.keys()))
+                    existing["expires_ts_ms"] = ts_ms + 180_000
+        elif cell in self.hazards and self.hazards[cell]["status"] == "ACTIVE":
+            if evt["z_shock_g"] < 0.7 and evt["speed_kmh"] > 25.0:
+                self.clear_streaks[cell] = self.clear_streaks.get(cell, 0) + 1
+                if self.clear_streaks[cell] >= 4:
+                    haz = self.hazards[cell]
+                    haz["status"] = "CLEARING"
+                    haz["expires_ts_ms"] = ts_ms + 15_000
+                    out.append(("hazards", cell, haz))
+            else:
+                self.clear_streaks[cell] = 0
+
+        # Expire stale hazards
+        for h_cell, haz in list(self.hazards.items()):
+            if haz["status"] in ("ACTIVE", "CLEARING") and ts_ms >= haz["expires_ts_ms"]:
+                haz["status"] = "EXPIRED"
+                out.append(("hazards", h_cell, haz))
+        s2_ms = max(1, int((time.perf_counter() - t2) * 1000))
+
+        # --- Stage 3: Vehicle Energy Twin & Manifest Closure ---
+        t3 = time.perf_counter()
+        twin = self._compute_twin(evt, prev, city, ts_ms)
+        self.twins_by_vid[vid] = twin
+        self.last_valid_by_vid[vid] = evt
+        out.append(("twins", vid, twin))
+        s3_ms = max(1, int((time.perf_counter() - t3) * 1000))
+
+        # --- Stage 4: Passive Charger Truth & Wave Deconflicter ---
+        t4 = time.perf_counter()
+        flipped_chargers, unplug_candidates = self._update_charger_truth(evt, ts_ms)
+        for cid in flipped_chargers:
+            truth = self._build_charger_truth(cid)
+            self.chargers_truth[cid] = truth
+            out.append(("chargers_truth", cid, truth))
+        s4_ms = max(1, int((time.perf_counter() - t4) * 1000))
+
+        # --- Stage 5: Multi-Stream Decision Join ---
+        t5 = time.perf_counter()
+        s1_ms = max(1, int((t2 - t0) * 1000))
+        targets = [twin]
+        if new_hazard is not None or flipped_chargers:
+            for other in self.twins_by_vid.values():
+                if other["city"] == city and other["vehicle_id"] != vid and float(other["manifest_deficit_kwh"]) < 0:
+                    targets.append(other)
+        for target in targets:
+            actions = self._evaluate_dispatch(
+                twin=target,
+                force_trigger=bool(new_hazard is not None or flipped_chargers),
+                flipped_chargers=flipped_chargers,
+                unplug_candidates=unplug_candidates if target is twin else [],
+                ts_ms=ts_ms,
+                latencies=(s1_ms, s2_ms, s3_ms, s4_ms, t5),
+            )
+            for act in actions:
+                out.append(("dispatch", act["action_id"], act))
+
+        return out
+
+    def _validate_can(self, evt: dict[str, Any]) -> str | None:
+        if any(k not in evt or evt[k] is None for k in REQUIRED_CAN_KEYS):
+            return "BAD_SCHEMA"
+        try:
+            soc = float(evt["soc_pct"])
+            temp = float(evt["pack_temp_c"])
+            spd = float(evt["speed_kmh"])
+            lat = float(evt["lat"])
+            lon = float(evt["lon"])
+            ts_ms = int(evt["event_ts_ms"])
+        except (TypeError, ValueError):
+            return "BAD_SCHEMA"
+
+        if soc < 0 or soc > 100 or temp < -20 or temp > 95 or spd < 0 or spd > 160:
+            return "PHYSICS_OOB"
+
+        vid = str(evt["vehicle_id"])
+        max_ts = self.max_ts_by_vid.get(vid)
+        if max_ts is not None and ts_ms < max_ts - 15_000:
+            return "LATE_TUNNEL_BACKFILL"
+
+        prev = self.last_valid_by_vid.get(vid)
+        if prev is not None and ts_ms >= int(prev["event_ts_ms"]):
+            d_km = haversine_km(float(prev["lat"]), float(prev["lon"]), lat, lon)
+            dt_h = max((ts_ms - int(prev["event_ts_ms"])) / 3_600_000.0, 1e-4)
+            # ponytail: 15 km floor avoids flagging intra-corridor chaos repositioning while catching real GPS teleports
+            if d_km > 15.0 and (d_km / dt_h) > 180.0:
+                return "GPS_TELEPORT"
+        return None
+
+    def _compute_twin(
+        self, evt: dict[str, Any], prev: dict[str, Any] | None, city: str, ts_ms: int
+    ) -> dict[str, Any]:
+        vid = evt["vehicle_id"]
+        inst_aggr = 0.22
+        if evt["harsh_brake"] or evt["abs_active"]:
+            inst_aggr = 0.92
+        elif abs(float(evt["pack_current_a"])) > 55.0:
+            inst_aggr = 0.72
+        elif float(evt["speed_kmh"]) > 38.0:
+            inst_aggr = 0.45
+
+        hist = self.aggression_hist.setdefault(vid, [])
+        hist.append((ts_ms, inst_aggr))
+        hist = [(t, a) for t, a in hist if ts_ms - t <= 120_000]
+        self.aggression_hist[vid] = hist
+        rolling_aggr = round(sum(a for _, a in hist) / len(hist), 2)
+
+        imp_mohm = self.twins_by_vid.get(vid, {}).get("impedance_proxy_mohm", 112.0)
+        if prev is not None:
+            di = abs(float(evt["pack_current_a"]) - float(prev["pack_current_a"]))
+            if di > 15.0:
+                dv = abs(float(evt["pack_voltage_v"]) - float(prev["pack_voltage_v"]))
+                imp_mohm = round(max(65.0, min(220.0, (dv / di) * 1000.0)), 1)
+
+        soh = round(max(82.0, min(97.0, 96.0 - (imp_mohm - 80.0) * 0.14)), 1)
+        soc = float(evt["soc_pct"])
+        usable_kwh = round(40.0 * (soh / 100.0) * (soc / 100.0), 2)
+
+        base_drive = 140.0
+        spd = float(evt["speed_kmh"])
+        ac_thermal = round((float(evt["ac_load_kw"]) * 1000.0) / max(spd, 12.0), 1)
+        traffic_grade = round(max(0.0, float(evt["road_grade_pct"])) * 14.0 + (25.0 if spd < 18.0 else 0.0), 1)
+        driver_aggression = round(rolling_aggr * 48.0, 1)
+        live_wh_km = round(base_drive + ac_thermal + traffic_grade + driver_aggression, 1)
+
+        naive_range_km = round((usable_kwh * 1000.0) / 145.0, 1)
+        effective_range_km = round((usable_kwh * 1000.0) / live_wh_km, 1)
+
+        job = self.jobs_by_vid.get(vid, {})
+        rem_km = float(job.get("remaining_route_km", 24.0))
+        hub_ret_km = float(job.get("hub_return_km", 6.5))
+        stops = job.get("stops", [])
+
+        # Detour penalty if any ACTIVE hazard in same city is within 3.0 km
+        detour_km = 0.0
+        for haz in self.hazards.values():
+            if haz["city"] == city and haz["status"] == "ACTIVE":
+                h_lat, h_lon = h3.cell_to_latlng(haz["h3_index"])
+                if haversine_km(evt["lat"], evt["lon"], h_lat, h_lon) <= 3.0:
+                    detour_km = 8.0
+                    break
+
+        required_kwh = (((rem_km + detour_km) * live_wh_km) / 1000.0) + 3.2
+        deficit = round(usable_kwh - required_kwh, 2)
+        stops_at_risk = []
+        if deficit < 0 and stops:
+            reachable = max(0.0, effective_range_km - hub_ret_km - detour_km)
+            stops_at_risk = [s["stop_id"] for s in stops if float(s["distance_km"]) > reachable]
+            if not stops_at_risk and deficit <= -2.0:
+                stops_at_risk = [s["stop_id"] for s in stops[-2:]]
+
+        status = "CHARGING" if evt["is_charging"] else ("DEFICIT_RISK" if deficit < 0 else "NOMINAL")
+        return {
+            "vehicle_id": vid,
+            "city": city,
+            "event_ts_ms": ts_ms,
+            "lat": evt["lat"],
+            "lon": evt["lon"],
+            "heading": evt["heading"],
+            "speed_kmh": spd,
+            "soc_pct": soc,
+            "soh_pct": soh,
+            "usable_kwh": usable_kwh,
+            "naive_range_km": naive_range_km,
+            "effective_range_km": effective_range_km,
+            "live_wh_per_km": live_wh_km,
+            "drain_breakdown_wh_km": {
+                "base_drive": base_drive,
+                "ac_thermal": ac_thermal,
+                "traffic_grade": traffic_grade,
+                "driver_aggression": driver_aggression,
+            },
+            "driver_aggression_score": rolling_aggr,
+            "pack_temp_c": float(evt["pack_temp_c"]),
+            "impedance_proxy_mohm": imp_mohm,
+            "remaining_route_km": round(rem_km + detour_km, 1),
+            "detour_km": detour_km,
+            "manifest_deficit_kwh": deficit,
+            "stops_at_risk": stops_at_risk,
+            "is_charging": bool(evt["is_charging"]),
+            "charger_id": evt.get("charger_id"),
+            "status": status,
+        }
+
+    def _update_charger_truth(self, evt: dict[str, Any], ts_ms: int) -> tuple[set[str], list[tuple[str, str]]]:
+        flipped: set[str] = set()
+        unplugs: list[tuple[str, str]] = []
+        vid = evt["vehicle_id"]
+        city = evt["city"]
+        cell = h3.latlng_to_cell(evt["lat"], evt["lon"], 9)
+
+        for cid, chg in self.chargers_api.items():
+            if chg["city"] != city:
+                continue
+            near = cell == chg["h3_index"] or haversine_km(evt["lat"], evt["lon"], chg["lat"], chg["lon"]) <= 0.25
+
+            # Ghost Bay Detection
+            key = (cid, vid)
+            if near and chg.get("api_status") == "AVAILABLE" and float(evt["speed_kmh"]) < 2.0 and not evt["is_charging"] and abs(float(evt["pack_current_a"])) < 1.0:
+                tr = self.dwell_tracker.get(key)
+                if tr is None:
+                    self.dwell_tracker[key] = {"start_ms": ts_ms, "start_soc": float(evt["soc_pct"])}
+                else:
+                    dwell_ms = ts_ms - tr["start_ms"]
+                    delta_soc = abs(float(evt["soc_pct"]) - tr["start_soc"])
+                    if dwell_ms >= GHOST_DWELL_MS and delta_soc <= 0.2:
+                        ev_set = self.ghost_evidence.setdefault(cid, set())
+                        if vid not in ev_set:
+                            ev_set.add(vid)
+                            flipped.add(cid)
+            else:
+                self.dwell_tracker.pop(key, None)
+
+            # Silent Derating Detection
+            if evt["is_charging"] and evt.get("charger_id") == cid and float(evt["soc_pct"]) < 70.0:
+                actual_kw = abs(float(evt["pack_voltage_v"]) * float(evt["pack_current_a"])) / 1000.0
+                if actual_kw < 0.65 * float(chg["rated_kw"]):
+                    dt = self.derate_tracker.setdefault(cid, {"start_ms": ts_ms, "kw": actual_kw})
+                    dt["kw"] = actual_kw
+                    if ts_ms - dt["start_ms"] >= DERATE_MS:
+                        flipped.add(cid)
+                else:
+                    self.derate_tracker.pop(cid, None)
+
+                # Unplug check if queue pressure exists
+                twin = self.twins_by_vid.get(vid, {})
+                deficit = float(twin.get("manifest_deficit_kwh", 0.0))
+                if float(evt["soc_pct"]) >= 68.0 and deficit >= 0.0:
+                    unplugs.append((cid, vid))
+
+        return flipped, unplugs
+
+    def _build_charger_truth(self, cid: str) -> dict[str, Any]:
+        chg = self.chargers_api[cid]
+        city = chg["city"]
+        evidence = sorted(self.ghost_evidence.get(cid, set()))
+        rated_kw = float(chg["rated_kw"])
+
+        if len(evidence) >= 2:
+            verified = "GHOST"
+            eff_kw = 0.0
+        elif len(evidence) == 1:
+            verified = "SUSPECT"
+            eff_kw = rated_kw
+        elif cid in self.derate_tracker and (time.time() * 1000 - self.derate_tracker[cid]["start_ms"] >= 0):
+            verified = "DERATED"
+            eff_kw = round(self.derate_tracker[cid]["kw"], 1)
+        else:
+            verified = "VERIFIED"
+            eff_kw = rated_kw
+
+        # 60-min Charge-Wave Deconflicter slots for verified chargers in city
+        wave_slots: list[dict[str, Any]] = []
+        if verified != "GHOST" and eff_kw > 0:
+            candidates = [
+                t for t in self.twins_by_vid.values()
+                if t["city"] == city and (t["manifest_deficit_kwh"] < 0 or t["soc_pct"] < 35.0 or (t["is_charging"] and t["charger_id"] == cid))
+            ]
+            # Assign each low-SOC van deterministically to nearest non-ghost hub to avoid duplicating across all hubs
+            verified_hubs = [
+                c for c_id, c in self.chargers_api.items()
+                if c["city"] == city and len(self.ghost_evidence.get(c_id, set())) < 2
+            ]
+            bays_total = int(chg["bays_total"])
+            bay_free_at = [0] * bays_total
+            for t in sorted(candidates, key=lambda x: x["soc_pct"]):
+                if t["is_charging"] and t["charger_id"] == cid:
+                    target_soc = min(80, max(55, int(t["soc_pct"] - 10)))
+                    wave_slots.append({
+                        "vehicle_id": t["vehicle_id"],
+                        "bay": 1,
+                        "eta_min": 0,
+                        "charge_duration_min": 4,
+                        "start_soc_pct": round(t["soc_pct"]),
+                        "target_soc_pct": target_soc,
+                        "kwh_needed": 0.0,
+                        "status": "UNPLUG_NOW" if t["soc_pct"] >= 68.0 else "CHARGING",
+                    })
+                    continue
+
+                if verified_hubs:
+                    nearest = min(verified_hubs, key=lambda c: haversine_km(t["lat"], t["lon"], c["lat"], c["lon"]))
+                    if nearest["charger_id"] != cid:
+                        continue
+
+                dist = haversine_km(t["lat"], t["lon"], chg["lat"], chg["lon"])
+                eta = max(2, int(round((dist / 28.0) * 60.0)))
+                cap_kwh = 40.0 * (t["soh_pct"] / 100.0)
+                needed_kwh = round(abs(min(0.0, t["manifest_deficit_kwh"])) + 2.5, 1)
+                target_soc = min(80, int(round(t["soc_pct"] + (needed_kwh / cap_kwh) * 100.0)))
+                dur_min = max(5, int(round((needed_kwh / eff_kw) * 60.0)))
+
+                bay_idx = min(range(bays_total), key=lambda i: bay_free_at[i])
+                start_min = max(eta, bay_free_at[bay_idx])
+                if start_min > 55:
+                    continue
+                bay_free_at[bay_idx] = start_min + dur_min
+                wave_slots.append({
+                    "vehicle_id": t["vehicle_id"],
+                    "bay": bay_idx + 1,
+                    "eta_min": start_min,
+                    "charge_duration_min": dur_min,
+                    "start_soc_pct": round(t["soc_pct"]),
+                    "target_soc_pct": target_soc,
+                    "kwh_needed": needed_kwh,
+                    "status": "SCHEDULED",
+                })
+
+        return {
+            "charger_id": cid,
+            "city": city,
+            "name": chg["name"],
+            "lat": chg["lat"],
+            "lon": chg["lon"],
+            "h3_index": chg["h3_index"],
+            "api_status": chg.get("api_status", "AVAILABLE"),
+            "verified_status": verified,
+            "rated_kw": rated_kw,
+            "effective_kw": eff_kw,
+            "bays_total": chg["bays_total"],
+            "bays_occupied": chg["bays_occupied"],
+            "ghost_evidence_vehicles": evidence,
+            "wave_slots": wave_slots,
+        }
+
+    def _evaluate_dispatch(
+        self,
+        twin: dict[str, Any],
+        force_trigger: bool,
+        flipped_chargers: set[str],
+        unplug_candidates: list[tuple[str, str]],
+        ts_ms: int,
+        latencies: tuple[int, int, int, int, float],
+    ) -> list[dict[str, Any]]:
+        actions: list[dict[str, Any]] = []
+        s1_ms, s2_ms, s3_ms, s4_ms, t5 = latencies
+        city = twin["city"]
+        vid = twin["vehicle_id"]
+
+        # Unplug directives during wave pressure
+        for cid, u_vid in unplug_candidates:
+            truth = self.chargers_truth.get(cid, {})
+            if len(truth.get("wave_slots", [])) >= 2 and ts_ms - self.last_unplug_ms.get(u_vid, 0) >= DISPATCH_COOLDOWN_MS:
+                self.last_unplug_ms[u_vid] = ts_ms
+                s5_ms = max(1, int((time.perf_counter() - t5) * 1000))
+                actions.append({
+                    "action_id": f"act_{uuid.uuid4().hex[:6]}",
+                    "created_ts_ms": ts_ms,
+                    "city": city,
+                    "action_type": "UNPLUG_NOW",
+                    "primary_vehicle_id": u_vid,
+                    "partner_vehicle_id": None,
+                    "target_charger_id": cid,
+                    "transferred_stops": [],
+                    "target_soc_pct": 68,
+                    "est_charge_min": 0,
+                    "est_sla_saved_min": 14,
+                    "est_cost_avoided_inr": 620,
+                    "summary": f"Unplug {u_vid} at {cid} — minimum viable SOC met; bay needed for incoming wave",
+                    "causal_chain": [
+                        {"stage": "GATEKEEPER", "label": "Validated CAN frame", "latency_ms": s1_ms},
+                        {"stage": "CHARGER_TRUTH", "label": f"Bay queue >= 2 at {cid}", "latency_ms": s4_ms},
+                        {"stage": "WAVE_DISPATCH", "label": f"Issued UNPLUG_NOW to {u_vid}", "latency_ms": s5_ms},
+                    ],
+                })
+
+        deficit = float(twin["manifest_deficit_kwh"])
+        if deficit >= 0.0:
+            return actions
+        if not force_trigger and ts_ms - self.last_dispatch_ms.get(vid, 0) < DISPATCH_COOLDOWN_MS:
+            return actions
+
+        # Find best verified (non-ghost) charger in city
+        verified_hubs = [
+            c for c in self.chargers_truth.values()
+            if c["city"] == city and c["verified_status"] != "GHOST" and c["effective_kw"] > 0
+        ]
+        if not verified_hubs:
+            return actions
+        best_hub = min(verified_hubs, key=lambda c: haversine_km(twin["lat"], twin["lon"], c["lat"], c["lon"]))
+        skipped_ghost = next(
+            (c["charger_id"] for c in self.chargers_truth.values() if c["city"] == city and c["verified_status"] == "GHOST"),
+            None,
+        )
+
+        # Find nearest surplus partner (manifest_deficit_kwh >= +6.0)
+        partners = [
+            p for p in self.twins_by_vid.values()
+            if p["city"] == city and p["vehicle_id"] != vid and p["manifest_deficit_kwh"] >= 6.0
+        ]
+        partner = min(partners, key=lambda p: haversine_km(twin["lat"], twin["lon"], p["lat"], p["lon"])) if partners else None
+
+        cap_kwh = 40.0 * (twin["soh_pct"] / 100.0)
+        needed_kwh = abs(deficit) + 2.5
+        target_soc = min(80, int(round(twin["soc_pct"] + (needed_kwh / cap_kwh) * 100.0)))
+        charge_min = max(6, int(round((needed_kwh / best_hub["effective_kw"]) * 60.0)))
+
+        self.last_dispatch_ms[vid] = ts_ms
+        s5_ms = max(1, int((time.perf_counter() - t5) * 1000))
+
+        if deficit > -2.0:
+            act_type = "ADVISORY"
+            summary = f"Eco-speed cap on {vid} ({deficit:+.1f} kWh margin) to preserve manifest closure"
+            partner_id = None
+            xfer = []
+            sla_min = 9
+            cost_inr = 480
+        elif partner is not None and twin["stops_at_risk"]:
+            act_type = "STOP_HANDOFF_AND_CHARGE"
+            partner_id = partner["vehicle_id"]
+            xfer = twin["stops_at_risk"][:2]
+            summary = (
+                f"Handoff {len(xfer)} tail stops to {partner_id}; route {vid} to "
+                f"{best_hub['name']} for {charge_min}m splash ({round(twin['soc_pct'])}%->{target_soc}%)"
+            )
+            sla_min = 22
+            cost_inr = 1450
+        else:
+            act_type = "PARTIAL_CHARGE"
+            partner_id = None
+            xfer = []
+            summary = f"Route {vid} to verified {best_hub['name']} for {charge_min}m splash ({round(twin['soc_pct'])}%->{target_soc}%)"
+            sla_min = 16
+            cost_inr = 1120
+
+        chain = [
+            {"stage": "SWARM_CONSENSUS", "label": f"Active hazards checked ({city})", "latency_ms": s2_ms},
+            {"stage": "MANIFEST_CLOSURE", "label": f"{vid} {deficit:+.1f} kWh deficit (detour +{twin['detour_km']:.0f}km)", "latency_ms": s3_ms},
+            {"stage": "CHARGER_TRUTH", "label": f"Skipped {skipped_ghost} (GHOST); chose {best_hub['charger_id']}" if skipped_ghost else f"Verified {best_hub['charger_id']} ({best_hub['effective_kw']} kW)", "latency_ms": s4_ms},
+            {"stage": "WAVE_DISPATCH", "label": f"{act_type} ({charge_min}m -> {target_soc}%)", "latency_ms": s5_ms},
+        ]
+
+        actions.append({
+            "action_id": f"act_{uuid.uuid4().hex[:6]}",
+            "created_ts_ms": ts_ms,
+            "city": city,
+            "action_type": act_type,
+            "primary_vehicle_id": vid,
+            "partner_vehicle_id": partner_id,
+            "target_charger_id": best_hub["charger_id"],
+            "transferred_stops": xfer,
+            "target_soc_pct": target_soc,
+            "est_charge_min": charge_min,
+            "est_sla_saved_min": sla_min,
+            "est_cost_avoided_inr": cost_inr,
+            "summary": summary,
+            "causal_chain": chain,
+        })
+        return actions
