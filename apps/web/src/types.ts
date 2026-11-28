@@ -1,0 +1,114 @@
+export type CityId = 'bengaluru' | 'mumbai';
+export type ViewId = 'map' | 'waves' | 'twin' | 'dag';
+
+export interface VehicleTwin {
+  vehicle_id: string;
+  city: CityId;
+  event_ts_ms: number;
+  lat: number;
+  lon: number;
+  heading: number;
+  speed_kmh: number;
+  soc_pct: number;
+  soh_pct: number;
+  usable_kwh: number;
+  naive_range_km: number;
+  effective_range_km: number;
+  live_wh_per_km: number;
+  drain_breakdown_wh_km: {
+    base_drive: number;
+    ac_thermal: number;
+    traffic_grade: number;
+    driver_aggression: number;
+  };
+  driver_aggression_score: number;
+  pack_temp_c: number;
+  impedance_proxy_mohm: number;
+  remaining_route_km: number;
+  detour_km: number;
+  manifest_deficit_kwh: number;
+  stops_at_risk: string[];
+  is_charging: boolean;
+  charger_id: string | null;
+  status: 'NOMINAL' | 'DEFICIT_RISK' | 'CHARGING';
+}
+
+export interface HazardGeofence {
+  hazard_id: string;
+  h3_index: string;
+  city: CityId;
+  hazard_type: string;
+  severity: number;
+  confirming_vehicles: string[];
+  spawned_ts_ms: number;
+  expires_ts_ms: number;
+  status: 'ACTIVE' | 'CLEARING' | 'EXPIRED';
+}
+
+export interface WaveSlot {
+  vehicle_id: string;
+  bay: number;
+  eta_min: number;
+  charge_duration_min: number;
+  start_soc_pct: number;
+  target_soc_pct: number;
+  kwh_needed: number;
+  status: 'SCHEDULED' | 'CHARGING' | 'UNPLUG_NOW';
+}
+
+export interface ChargerTruth {
+  charger_id: string;
+  city: CityId;
+  name: string;
+  lat: number;
+  lon: number;
+  h3_index: string;
+  api_status: string;
+  verified_status: 'VERIFIED' | 'SUSPECT' | 'GHOST' | 'DERATED';
+  rated_kw: number;
+  effective_kw: number;
+  bays_total: number;
+  bays_occupied: number;
+  ghost_evidence_vehicles: string[];
+  wave_slots: WaveSlot[];
+}
+
+export interface CausalStep {
+  stage: string;
+  label: string;
+  latency_ms: number;
+}
+
+export interface DispatchAction {
+  action_id: string;
+  created_ts_ms: number;
+  city: CityId;
+  action_type: 'STOP_HANDOFF_AND_CHARGE' | 'PARTIAL_CHARGE' | 'UNPLUG_NOW' | 'ADVISORY' | 'REROUTE';
+  primary_vehicle_id: string;
+  partner_vehicle_id: string | null;
+  target_charger_id: string;
+  transferred_stops: string[];
+  target_soc_pct: number;
+  est_charge_min: number;
+  est_sla_saved_min: number;
+  est_cost_avoided_inr: number;
+  summary: string;
+  causal_chain: CausalStep[];
+}
+
+export interface DlqEvent {
+  dlq_id: string;
+  rejected_ts_ms: number;
+  vehicle_id: string;
+  city: CityId;
+  reject_reason: string;
+  raw: Record<string, unknown>;
+}
+
+export interface PipelineMetrics {
+  events_per_sec: number;
+  e2e_latency_ms: number;
+  dlq_count: number;
+  topic_rates: Record<string, number>;
+  active_clients: number;
+}

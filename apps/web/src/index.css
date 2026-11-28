@@ -1,0 +1,76 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+@theme {
+  --color-paper: #F5F4EF;
+  --color-stone: #EAE9E2;
+  --color-plinth: #ECECE6;
+  --color-ink: #181A18;
+  --color-muted: #636661;
+  --color-chartreuse: #DCF376;
+  --color-terracotta: #E46A4D;
+  --color-periwinkle: #8D84F2;
+  --color-sage: #6E9E75;
+
+  --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: #ECECE6;
+    color: #181A18;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :where(a, button, input):focus-visible {
+    outline: 2px solid #181A18;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.ion-paper {
+  background-color: #F5F4EF;
+  border-radius: 18px;
+  border: 1px solid rgba(24, 26, 24, 0.08);
+  box-shadow: 0 12px 32px -12px rgba(24, 26, 24, 0.14);
+}
+
+.ion-stone {
+  background-color: #EAE9E2;
+  border-radius: 14px;
+}
+
+.ion-glass {
+  background-color: rgba(248, 248, 245, 0.76);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(24, 26, 24, 0.08);
+  box-shadow: 0 10px 28px -12px rgba(24, 26, 24, 0.14);
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.maplibregl-ctrl-attrib {
+  opacity: 0.45;
+  font-size: 10px;
+}
