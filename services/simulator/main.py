@@ -440,7 +440,9 @@ class FleetSimulator:
         vids = self._city_vans(city)
         cliff_vans = vids[:6]
         unplug_van = vids[8]  # VAN-09 / VAN-27
-        hub = self.corridors[city]["chargers"][1]  # Koramangala or Lower Parel
+        # Pick hub that isn't the ghost-charger target (CHG-BLR-02 / CHG-MUM-01)
+        hub_idx = 1 if city == "bengaluru" else 0
+        hub = self.corridors[city]["chargers"][hub_idx]
         now = time.time()
         now_ms = int(now * 1000)
 
@@ -448,6 +450,13 @@ class FleetSimulator:
             v = self.vans[vid]
             v["soc_pct"] = round(21.0 + idx * 1.9, 1)
             v["remaining_route_km"] = round(48.0 + idx * 4.0, 1)
+            if idx < 3:
+                # Snap 3 approaching vans onto the closest road index near hub so wave_slots >= 3 at hub
+                pts = v["points"]
+                near_i = min(range(len(pts)), key=lambda i: haversine_km(pts[i][0], pts[i][1], hub["lat"], hub["lon"]))
+                v["idx"] = near_i
+                v["frac"] = 0.0
+                v["lat"], v["lon"] = pts[near_i]
             self._publish(
                 TOPIC_JOBS,
                 vid,
@@ -461,15 +470,32 @@ class FleetSimulator:
                 },
             )
 
-        # Put 1 plugged van already past minimum viable splash SOC so queue >= 2 triggers UNPLUG_NOW
+        # Put 1 plugged van right at minimum viable splash SOC (68.5% -> <70% & >=68%) so UNPLUG_NOW triggers cleanly
         uv = self.vans[unplug_van]
-        uv["soc_pct"] = 76.0
+        uv["soc_pct"] = 68.5
         uv["remaining_route_km"] = 18.0
         uv["lat"], uv["lon"] = hub["lat"], hub["lon"]
         uv["charger_id"] = hub["charger_id"]
         uv["charge_rated_kw"] = hub["rated_kw"]
         uv["charge_until"] = now + 15.0
         hub["bays_occupied"] = hub["bays_total"]
+        self._publish(
+            TOPIC_CHARGERS,
+            hub["charger_id"],
+            {
+                "charger_id": hub["charger_id"],
+                "city": city,
+                "name": hub["name"],
+                "lat": hub["lat"],
+                "lon": hub["lon"],
+                "h3_index": hub["h3_index"],
+                "api_status": "AVAILABLE",
+                "rated_kw": hub["rated_kw"],
+                "bays_total": hub["bays_total"],
+                "bays_occupied": hub["bays_occupied"],
+                "event_ts_ms": now_ms,
+            },
+        )
         if self.producer:
             self.producer.poll(0)
         return {"ok": True, "scenario": "afternoon-charge-cliff", "city": city, "cliff_vans": cliff_vans, "unplug_candidate": unplug_van, "hub_id": hub["charger_id"]}

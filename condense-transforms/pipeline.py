@@ -353,16 +353,17 @@ class IonPipeline:
             else:
                 self.dwell_tracker.pop(key, None)
 
-            # Silent Derating Detection
-            if evt["is_charging"] and evt.get("charger_id") == cid and float(evt["soc_pct"]) < 70.0:
-                actual_kw = abs(float(evt["pack_voltage_v"]) * float(evt["pack_current_a"])) / 1000.0
-                if actual_kw < 0.65 * float(chg["rated_kw"]):
-                    dt = self.derate_tracker.setdefault(cid, {"start_ms": ts_ms, "kw": actual_kw})
-                    dt["kw"] = actual_kw
-                    if ts_ms - dt["start_ms"] >= DERATE_MS:
-                        flipped.add(cid)
-                else:
-                    self.derate_tracker.pop(cid, None)
+            # Silent Derating Detection & Unplug check
+            if evt["is_charging"] and evt.get("charger_id") == cid:
+                if float(evt["soc_pct"]) < 70.0:
+                    actual_kw = abs(float(evt["pack_voltage_v"]) * float(evt["pack_current_a"])) / 1000.0
+                    if actual_kw < 0.65 * float(chg["rated_kw"]):
+                        dt = self.derate_tracker.setdefault(cid, {"start_ms": ts_ms, "kw": actual_kw})
+                        dt["kw"] = actual_kw
+                        if ts_ms - dt["start_ms"] >= DERATE_MS:
+                            flipped.add(cid)
+                    else:
+                        self.derate_tracker.pop(cid, None)
 
                 # Unplug check if queue pressure exists
                 twin = self.twins_by_vid.get(vid, {})

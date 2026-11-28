@@ -64,6 +64,16 @@ def main() -> None:
         g_emits = p.process_can(can_frame(vid, t0 + 7000, lat=12.9784, lon=77.6408, speed_kmh=0.0, pack_current_a=0.0))
     assert any(k == "chargers_truth" and d["verified_status"] == "GHOST" for k, _, d in g_emits), g_emits
 
+    # 3b. Afternoon cliff UNPLUG_NOW when SOC >= 68% and wave_slots >= 2
+    p.process_job({"vehicle_id": "VAN-01", "city": "bengaluru", "remaining_route_km": 55.0, "hub_return_km": 6.5, "stops": []})
+    p.process_job({"vehicle_id": "VAN-02", "city": "bengaluru", "remaining_route_km": 55.0, "hub_return_km": 6.5, "stops": []})
+    p.process_can(can_frame("VAN-01", t0 + 1000, lat=12.9352, lon=77.6245, soc_pct=22.0))
+    p.process_can(can_frame("VAN-02", t0 + 1000, lat=12.9352, lon=77.6245, soc_pct=24.0))
+    p.process_charger({"charger_id": "CHG-BLR-02", "city": "bengaluru", "name": "Koramangala Hub", "lat": 12.9352, "lon": 77.6245, "api_status": "AVAILABLE", "rated_kw": 60.0, "bays_total": 4, "bays_occupied": 4})
+    p.process_job({"vehicle_id": "VAN-09", "city": "bengaluru", "remaining_route_km": 18.0, "hub_return_km": 6.5, "stops": []})
+    u_emits = p.process_can(can_frame("VAN-09", t0 + 2000, lat=12.9352, lon=77.6245, soc_pct=76.0, speed_kmh=0.0, is_charging=True, charger_id="CHG-BLR-02"))
+    assert any(k == "dispatch" and d["action_type"] == "UNPLUG_NOW" for k, _, d in u_emits), u_emits
+
     # 4. Corrupt CAN & tunnel backfill -> DLQ
     dlq1 = p.process_can(can_frame("VAN-04", t0 + 3000, soc_pct=144.0))
     dlq2 = p.process_can(can_frame("VAN-04", t0 - 90_000))
