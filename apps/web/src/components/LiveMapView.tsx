@@ -13,6 +13,9 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AgentAutopilotState,
+  AgentBriefing,
+  AgentDraftResult,
   AgentEvidence,
   ChargerTruth,
   CityId,
@@ -21,6 +24,8 @@ import type {
   SessionTotals,
   VehicleTwin,
 } from '../types';
+import type { AskTurn } from '../hooks/useIonAgent';
+import { CommsDraftModal } from './CommsDraftModal';
 import { Button, Sticker, Tile, Window } from './ui';
 
 const SIM_BASE = import.meta.env.VITE_SIM_URL || 'http://localhost:8001';
@@ -64,6 +69,15 @@ interface LiveMapViewProps {
   chargers: Record<string, ChargerTruth>;
   actions: DispatchAction[];
   sessionTotals: SessionTotals;
+  briefing: AgentBriefing | null;
+  briefingBusy: boolean;
+  onRefreshBriefing: () => void;
+  askHistory: AskTurn[];
+  onAskIon: (q: string) => void;
+  onDraftComms: (actionId: string, lang: 'en' | 'hi' | 'mr') => Promise<AgentDraftResult | null>;
+  autopilot: AgentAutopilotState;
+  onToggleAutopilot: (enabled: boolean) => void;
+  onLogActivity: (payload: { kind: string; action_id?: string; vehicle_id?: string; message: string }) => void;
   onSelectVehicle: (vid: string) => void;
 }
 
@@ -141,6 +155,15 @@ export function LiveMapView({
   chargers,
   actions,
   sessionTotals,
+  briefing,
+  briefingBusy,
+  onRefreshBriefing,
+  askHistory,
+  onAskIon,
+  onDraftComms,
+  autopilot,
+  onToggleAutopilot,
+  onLogActivity,
   onSelectVehicle,
 }: LiveMapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -159,7 +182,10 @@ export function LiveMapView({
   const [selectedChargerId, setSelectedChargerId] = useState<string | null>(null);
   const [swarmType, setSwarmType] = useState<'waterlogging' | 'pothole' | 'brake_zone'>('waterlogging');
   const [askInput, setAskInput] = useState('');
-  const [askNotice, setAskNotice] = useState<string | null>(null);
+  const [askExpanded, setAskExpanded] = useState(false);
+  const [draftAction, setDraftAction] = useState<DispatchAction | null>(null);
+  const [approvedOfferAction, setApprovedOfferAction] = useState<DispatchAction | null>(null);
+  const [rightTab, setRightTab] = useState<'queue' | 'activity'>('queue');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -720,7 +746,8 @@ export function LiveMapView({
     }
   };
 
-  const handleAck = async (actionId: string, decision: 'APPROVED' | 'OVERRIDDEN', reason?: string) => {
+  const handleAck = async (act: DispatchAction, decision: 'APPROVED' | 'OVERRIDDEN', reason?: string) => {
+    const actionId = act.action_id;
     setAckBusyId(actionId);
     setOverrideMenuId(null);
     try {
@@ -730,6 +757,18 @@ export function LiveMapView({
         body: JSON.stringify({ decision, reason: reason ?? null, decided_by: 'dispatcher' }),
       });
       setStatusMsg(`Action ${actionId} -> ${decision}`);
+      onLogActivity({
+        kind: decision === 'APPROVED' ? 'DISPATCHER_APPROVE' : 'DISPATCHER_OVERRIDE',
+        action_id: actionId,
+        vehicle_id: act.primary_vehicle_id,
+        message:
+          decision === 'APPROVED'
+            ? `Dispatcher approved ${act.action_type} for ${act.primary_vehicle_id}.`
+            : `Dispatcher overrode ${act.primary_vehicle_id} (${reason || 'Other'}).`,
+      });
+      if (decision === 'APPROVED') {
+        setApprovedOfferAction(act);
+      }
     } catch {
       setStatusMsg(`ws-bridge unreachable at ${API_BASE}`);
     } finally {
@@ -743,8 +782,35 @@ export function LiveMapView({
       .filter((a) => !a.status || a.status === 'PROPOSED')
       .reduce((s, a) => s + a.est_cost_avoided_inr, 0);
   const selectedCharger = selectedChargerId ? chargers[selectedChargerId] : null;
-  const visibleActions = showAllActions ? sortedActions : sortedActions.slice(0, 3);
-  const hiddenActionCount = Math.max(0, sortedActions.length - 3);
+  const prioritizedActions = useMemo(() => {
+    return [...sortedActions].sort((a, b) => {
+      const ea = autopilot.decisions[a.action_id]?.decision === 'ESCALATE' && a.status === 'PROPOSED' ? 0 : 1;
+      const eb = autopilot.decisions[b.action_id]?.decision === 'ESCALATE' && b.status === 'PROPOSED' ? 0 : 1;
+      return ea - eb;
+    });
+  }, [autopilot.decisions, sortedActions]);
+  const visibleActions = showAllActions ? prioritizedActions : prioritizedActions.slice(0, 3);
+  const hiddenActionCount = Math.max(0, prioritizedActions.length - 3);
+
+  const activeBriefing = briefing ?? {
+    headline: localBriefing.headline,
+    tone: localBriefing.tone,
+    counts: {
+      needs_action: fleetCounts.needsAction,
+      watch: fleetCounts.watch,
+      on_track: fleetCounts.onTrack,
+    },
+    priorities: localBriefing.priorities.map((p) => ({
+      ...p,
+      consequence_if_ignored: p.why,
+      action_id: null,
+      deadline_ts_ms: null,
+    })),
+    all_clear_note: null,
+    evidence: [],
+    model_chip: 'RULES · LLM offline',
+    generated_ts_ms: nowMs,
+  };
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-night">
@@ -820,6 +886,19 @@ export function LiveMapView({
             </svg>
           </button>
         </Tile>
+
+        <Button
+          variant={autopilot.enabled ? 'terracotta' : 'stone'}
+          size="sm"
+          shadowOn="night"
+          aria-pressed={autopilot.enabled}
+          onClick={() => onToggleAutopilot(!autopilot.enabled)}
+          title={autopilot.enabled ? 'Kill switch: disable ION Agent Autopilot immediately' : 'Enable ION Agent Autopilot (auto-approves low-risk advisories & verified splash charges <= ₹2,000)'}
+          className="pointer-events-auto"
+        >
+          <span className={`h-2 w-2 rounded-full border border-ink ${autopilot.enabled ? 'bg-chartreuse animate-pulse' : 'bg-paper'}`} />
+          <span>{autopilot.enabled ? 'AUTOPILOT ON · STOP' : 'AUTOPILOT OFF'}</span>
+        </Button>
 
         <Button
           variant={demoOpen ? 'ink' : 'stone'}
@@ -899,7 +978,7 @@ export function LiveMapView({
         aria-label="Shift briefing and fleet board"
         className="pointer-events-none fixed left-[72px] top-[62px] bottom-3 z-20 flex w-[310px] flex-col gap-2 overflow-hidden"
       >
-        {/* BRIEFING Card */}
+        {/* BRIEFING Card (P1 Agent Shift Briefing) */}
         <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3 space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -908,35 +987,54 @@ export function LiveMapView({
                 SHIFT BRIEFING
               </span>
             </div>
-            <span className="rounded-[5px] border border-ink bg-stone px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase">
-              RULES
-            </span>
+            <div className="flex items-center gap-1">
+              <span
+                className={`rounded-[5px] border border-ink px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase ${
+                  activeBriefing.model_chip.includes('FALLBACK')
+                    ? 'bg-amber text-ink'
+                    : activeBriefing.model_chip.includes('RULES')
+                      ? 'bg-stone text-ink'
+                      : 'bg-sage text-ink'
+                }`}
+              >
+                {activeBriefing.model_chip}
+              </span>
+              <button
+                type="button"
+                disabled={briefingBusy}
+                onClick={onRefreshBriefing}
+                title="Refresh Shift Briefing"
+                className="rounded-[5px] border border-ink bg-stone px-1.5 py-0.5 font-mono text-[9px] font-bold hover:bg-chartreuse cursor-pointer disabled:opacity-50"
+              >
+                {briefingBusy ? '…' : '↻'}
+              </button>
+            </div>
           </div>
 
           <p className="text-[13px] font-bold leading-snug text-ink">
-            {localBriefing.headline}
+            {activeBriefing.headline}
           </p>
 
           {/* Counters: NEEDS ACTION / WATCH / ON TRACK */}
           <div className="grid grid-cols-3 gap-1.5 font-mono text-center">
-            <div className={`rounded-[8px] border border-ink px-1.5 py-1 ${fleetCounts.needsAction > 0 ? 'bg-terracotta' : 'bg-stone'}`}>
-              <div className="text-[15px] font-bold leading-none tabular-nums">{fleetCounts.needsAction}</div>
+            <div className={`rounded-[8px] border border-ink px-1.5 py-1 ${activeBriefing.counts.needs_action > 0 ? 'bg-terracotta' : 'bg-stone'}`}>
+              <div className="text-[15px] font-bold leading-none tabular-nums">{activeBriefing.counts.needs_action}</div>
               <div className="text-[8px] font-bold uppercase mt-0.5">NEEDS ACTION</div>
             </div>
-            <div className={`rounded-[8px] border border-ink px-1.5 py-1 ${fleetCounts.watch > 0 ? 'bg-amber' : 'bg-stone'}`}>
-              <div className="text-[15px] font-bold leading-none tabular-nums">{fleetCounts.watch}</div>
+            <div className={`rounded-[8px] border border-ink px-1.5 py-1 ${activeBriefing.counts.watch > 0 ? 'bg-amber' : 'bg-stone'}`}>
+              <div className="text-[15px] font-bold leading-none tabular-nums">{activeBriefing.counts.watch}</div>
               <div className="text-[8px] font-bold uppercase mt-0.5">WATCH</div>
             </div>
             <div className="rounded-[8px] border border-ink bg-sage/75 px-1.5 py-1">
-              <div className="text-[15px] font-bold leading-none tabular-nums">{fleetCounts.onTrack}</div>
+              <div className="text-[15px] font-bold leading-none tabular-nums">{activeBriefing.counts.on_track}</div>
               <div className="text-[8px] font-bold uppercase mt-0.5">ON TRACK</div>
             </div>
           </div>
 
           {/* Up to 3 Clickable Priorities */}
-          {localBriefing.priorities.length > 0 && (
+          {activeBriefing.priorities.length > 0 && (
             <div className="space-y-1 border-t border-ink/15 pt-1.5">
-              {localBriefing.priorities.map((p) => (
+              {activeBriefing.priorities.slice(0, 3).map((p) => (
                 <button
                   key={`${p.rank}-${p.entity.id}`}
                   type="button"
@@ -1122,20 +1220,109 @@ export function LiveMapView({
         </div>
       )}
 
-      {/* RIGHT COLUMN: ACTION QUEUE (Top 3 + "+n more", urgency sorted, IF IGNORED, collapsed causal chain) */}
+      {/* RIGHT COLUMN: ACTION QUEUE / ACTIVITY FEED (P3 + P4) */}
       <div className="pointer-events-none fixed right-4 top-[114px] bottom-3 z-20 w-[356px] flex flex-col">
         <Window
-          title="ACTION_QUEUE"
+          title="DISPATCH_OPS"
           headerTone="ink"
           badge={
-            <span className="rounded-[6px] bg-chartreuse px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink tabular-nums">
-              {sortedActions.length}
-            </span>
+            <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => setRightTab('queue')}
+                className={`rounded-[5px] px-1.5 py-0.5 font-mono text-[9px] font-bold cursor-pointer ${
+                  rightTab === 'queue' ? 'bg-chartreuse text-ink' : 'bg-paper/15 text-paper hover:bg-paper/25'
+                }`}
+              >
+                QUEUE ({prioritizedActions.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('activity')}
+                className={`rounded-[5px] px-1.5 py-0.5 font-mono text-[9px] font-bold cursor-pointer ${
+                  rightTab === 'activity' ? 'bg-chartreuse text-ink' : 'bg-paper/15 text-paper hover:bg-paper/25'
+                }`}
+              >
+                FEED ({autopilot.activity.length})
+              </button>
+            </div>
           }
           className="pointer-events-auto flex flex-col max-h-full"
           bodyClassName="p-2.5 space-y-2 overflow-y-auto no-scrollbar"
         >
-          {visibleActions.length === 0 ? (
+          {approvedOfferAction && rightTab === 'queue' && (
+            <div className="rounded-[10px] border-2 border-ink bg-chartreuse p-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-mono text-[10px] font-bold uppercase text-ink">
+                  Approved {approvedOfferAction.primary_vehicle_id}
+                </p>
+                <p className="text-[11px] font-semibold text-ink/85 truncate">
+                  Send driver &amp; customer notice now?
+                </p>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  variant="ink"
+                  size="sm"
+                  onClick={() => {
+                    setDraftAction(approvedOfferAction);
+                    setApprovedOfferAction(null);
+                  }}
+                >
+                  <span>DRAFT</span>
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setApprovedOfferAction(null)}
+                  className="px-1 font-mono text-[12px] font-bold text-ink cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
+          {rightTab === 'activity' ? (
+            autopilot.activity.length === 0 ? (
+              <p className="py-5 text-center font-mono text-[11px] text-muted">
+                No activity yet. Approvals, autopilot logs, and sent comms appear here.
+              </p>
+            ) : (
+              autopilot.activity.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-[10px] border-2 border-ink bg-paper p-2.5 text-ink shadow-[2px_2px_0_#181A18] space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 font-mono text-[9px]">
+                    <Sticker
+                      tone={
+                        ev.kind === 'AUTO_APPROVE'
+                          ? 'chartreuse'
+                          : ev.kind === 'ESCALATE'
+                            ? 'terracotta'
+                            : ev.kind === 'COMMS_SENT'
+                              ? 'sage'
+                              : 'stone'
+                      }
+                      tilt={0}
+                      className="text-[8px]"
+                    >
+                      {ev.kind.replaceAll('_', ' ')}
+                    </Sticker>
+                    <span className="text-muted tabular-nums">
+                      {Math.max(0, Math.floor((nowMs - ev.ts_ms) / 1000))}s ago
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-semibold leading-snug">{ev.message}</p>
+                  {ev.model_chip && (
+                    <span className="inline-block rounded border border-ink/40 bg-stone px-1 py-0.5 font-mono text-[8px] font-bold">
+                      {ev.model_chip}
+                    </span>
+                  )}
+                </div>
+              ))
+            )
+          ) : visibleActions.length === 0 ? (
             <p className="py-5 text-center font-mono text-[11px] text-muted">
               No actions needed — fleet running smoothly.
             </p>
@@ -1154,6 +1341,7 @@ export function LiveMapView({
                 const inrDisplay = isResolved ? (act.realized_cost_avoided_inr ?? act.est_cost_avoided_inr) : act.est_cost_avoided_inr;
                 const chainOpen = Boolean(expandedChains[act.action_id]);
                 const twin = twins[act.primary_vehicle_id];
+                const autoDecision = autopilot.decisions[act.action_id];
                 const ignoredText =
                   act.if_ignored?.text ??
                   (twin && twin.shortfall_km && twin.breach_eta_min
@@ -1186,10 +1374,20 @@ export function LiveMapView({
                       <div className="flex items-center gap-1.5 shrink-0">
                         {isProposed && <CountdownRing deadlineMs={deadlineMs} nowMs={nowMs} />}
                         <span className="rounded border border-ink bg-paper px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase">
-                          {isApproved ? 'APPROVED' : status}
+                          {isApproved && act.decided_by === 'agent:autopilot'
+                            ? 'AGENT APPROVED'
+                            : isApproved
+                              ? 'APPROVED'
+                              : status}
                         </span>
                       </div>
                     </div>
+
+                    {autoDecision?.decision === 'ESCALATE' && isProposed && (
+                      <div className="mt-1.5 rounded-[6px] border border-ink bg-terracotta px-2 py-1 font-mono text-[9px] font-bold text-ink">
+                        ESCALATED BY AGENT: {autoDecision.rationale}
+                      </div>
+                    )}
 
                     <p className="mt-1.5 text-[12px] font-semibold leading-snug">{act.summary}</p>
 
@@ -1253,7 +1451,7 @@ export function LiveMapView({
                             variant="ink"
                             size="sm"
                             disabled={ackBusyId === act.action_id}
-                            onClick={() => handleAck(act.action_id, 'APPROVED')}
+                            onClick={() => handleAck(act, 'APPROVED')}
                           >
                             <span>APPROVE</span>
                           </Button>
@@ -1272,12 +1470,10 @@ export function LiveMapView({
                       <Button
                         variant="paper"
                         size="sm"
-                        onClick={() =>
-                          setStatusMsg(`Drafting comms for ${act.primary_vehicle_id} (${act.action_id})`)
-                        }
+                        onClick={() => setDraftAction(act)}
                         title="Draft driver & customer messages"
                       >
-                        <span>DRAFT</span>
+                        <span>{autopilot.pre_drafts[act.action_id] ? 'DRAFT READY' : 'DRAFT'}</span>
                       </Button>
                       <button
                         type="button"
@@ -1299,7 +1495,7 @@ export function LiveMapView({
                           <button
                             key={reason}
                             type="button"
-                            onClick={() => handleAck(act.action_id, 'OVERRIDDEN', reason)}
+                            onClick={() => handleAck(act, 'OVERRIDDEN', reason)}
                             className="rounded border border-ink bg-stone px-1.5 py-0.5 font-mono text-[9px] font-semibold hover:bg-terracotta cursor-pointer"
                           >
                             {reason}
@@ -1325,20 +1521,100 @@ export function LiveMapView({
         </Window>
       </div>
 
-      {/* BOTTOM CENTER: Ask ION Input Dock (collapsed to one line) */}
-      <div className="pointer-events-none fixed left-[396px] right-[384px] bottom-3 z-20 flex flex-col items-center gap-1.5">
-        {askNotice && (
-          <div className="pointer-events-auto rounded-[10px] border-2 border-ink bg-paper px-3 py-1.5 font-mono text-[10px] text-ink shadow-[3px_3px_0_#2B2E2A]">
-            {askNotice}
-          </div>
-        )}
+      {/* BOTTOM CENTER: Ask ION Streaming Chat Dock (P2) */}
+      <div className="pointer-events-none fixed left-[396px] right-[384px] bottom-3 z-20 flex flex-col items-center gap-2">
+        <AnimatePresence>
+          {askExpanded && (
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              transition={{ duration: 0.15 }}
+              className="pointer-events-auto w-full max-w-[640px]"
+            >
+              <Window
+                title="ASK_ION // GROUNDED DISPATCH COPILOT"
+                headerTone="ink"
+                collapsible={false}
+                onClose={() => setAskExpanded(false)}
+                bodyClassName="p-3 space-y-2.5 max-h-[250px] overflow-y-auto no-scrollbar bg-paper"
+              >
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Why is VAN-32 at risk?',
+                    'Which chargers can I trust right now?',
+                    'What happens if I ignore the top action?',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        onAskIon(preset);
+                      }}
+                      className="rounded-[7px] border border-ink bg-stone px-2 py-0.5 font-mono text-[9px] font-semibold hover:bg-chartreuse cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+
+                {askHistory.length === 0 ? (
+                  <p className="font-mono text-[10px] text-muted">
+                    Ask a question about Mumbai vans, chargers, hazards, or open dispatch actions.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {askHistory.map((turn) => (
+                      <div key={turn.id} className="rounded-[10px] border border-ink bg-stone p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-bold text-ink">Q: {turn.question}</span>
+                          <span className="rounded border border-ink bg-paper px-1.5 py-0.5 font-mono text-[8px] font-bold shrink-0">
+                            {turn.modelChip}
+                          </span>
+                        </div>
+                        {turn.toolTrace.length > 0 && (
+                          <div className="font-mono text-[9px] text-muted">
+                            checked {turn.toolTrace.join(' · ')}
+                          </div>
+                        )}
+                        <p className="text-[12px] leading-snug text-ink">
+                          {turn.answer || (turn.streaming ? 'Thinking & checking live state…' : '')}
+                        </p>
+                        {turn.evidence.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {turn.evidence.map((ev, idx) => (
+                              <button
+                                key={`${ev.type}-${ev.id}-${idx}`}
+                                type="button"
+                                onClick={() => flyToEntity(ev)}
+                                className="rounded-[6px] border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-bold hover:bg-chartreuse cursor-pointer"
+                              >
+                                {ev.type.toUpperCase()}: {ev.id} →
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Window>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!askInput.trim()) return;
-            setAskNotice('ION Agent streaming Q&A attaches in Phase P1/P2.');
+            if (!askInput.trim()) {
+              setAskExpanded((x) => !x);
+              return;
+            }
+            setAskExpanded(true);
+            onAskIon(askInput);
+            setAskInput('');
           }}
-          className="pointer-events-auto ion-paper flex w-full max-w-[620px] items-center gap-2 px-3 py-1.5"
+          className="pointer-events-auto ion-paper flex w-full max-w-[640px] items-center gap-2 px-3 py-1.5"
         >
           <span className="font-mono text-[11px] font-bold shrink-0 text-ink" aria-hidden="true">✦</span>
           <label htmlFor="ask-ion-input" className="visually-hidden">
@@ -1348,6 +1624,7 @@ export function LiveMapView({
             id="ask-ion-input"
             type="text"
             value={askInput}
+            onFocus={() => setAskExpanded(true)}
             onChange={(e) => setAskInput(e.target.value)}
             placeholder="Ask ION: why is VAN-32 at risk? Which chargers can I trust?"
             className="w-full bg-transparent font-mono text-[11px] text-ink placeholder:text-muted focus:outline-none"
@@ -1357,6 +1634,24 @@ export function LiveMapView({
           </Button>
         </form>
       </div>
+
+      {draftAction && (
+        <CommsDraftModal
+          action={draftAction}
+          initialDraft={autopilot.pre_drafts[draftAction.action_id] ?? null}
+          onGenerateDraft={onDraftComms}
+          onMarkSent={(act, lang, draft) => {
+            onLogActivity({
+              kind: 'COMMS_SENT',
+              action_id: act.action_id,
+              vehicle_id: act.primary_vehicle_id,
+              message: `Sent ${lang.toUpperCase()} driver note + ${draft.customer_notices.length} customer notice(s) for ${act.primary_vehicle_id} (sandbox).`,
+            });
+            setStatusMsg(`Logged simulated comms for ${act.primary_vehicle_id}`);
+          }}
+          onClose={() => setDraftAction(null)}
+        />
+      )}
 
       <p role="status" aria-live="polite" className="visually-hidden">
         {statusMsg}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import type { CityId, DlqEvent, DispatchAction, PipelineMetrics } from '../types';
-import { Sticker, Window } from './ui';
+import type { AgentHealth, AgentTraceEntry, CityId, DlqEvent, DispatchAction, PipelineMetrics } from '../types';
+import { Button, Sticker, Window } from './ui';
 
 const STAGES = [
   { id: 'gatekeeper', code: '01', label: 'GATEKEEPER', sub: 'DLQ · 15s watermark', bg: 'bg-paper', topicOut: 'ion.can.telemetry', eventDriven: false },
@@ -149,9 +149,21 @@ interface Props {
   dlqEvents: DlqEvent[];
   dlqTotal: number;
   topicHistory?: Record<string, number[]>;
+  agentHealth?: AgentHealth | null;
+  agentTrace?: AgentTraceEntry[];
+  onToggleForceFail?: (enabled: boolean) => void;
 }
 
-export function StreamDagView({ metrics, actions, dlqEvents, dlqTotal, topicHistory = {} }: Props) {
+export function StreamDagView({
+  metrics,
+  actions,
+  dlqEvents,
+  dlqTotal,
+  topicHistory = {},
+  agentHealth,
+  agentTrace = [],
+  onToggleForceFail,
+}: Props) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
 
@@ -341,6 +353,71 @@ export function StreamDagView({ metrics, actions, dlqEvents, dlqTotal, topicHist
           </div>
         </Window>
       )}
+
+      {/* ION Agent Trace (Last 20 calls: model, latency, tokens, tool calls, fallback reason) */}
+      <Window
+        title="AGENT_TRACE // LAST 20 LLM CALLS"
+        headerTone="ink"
+        badge={
+          <div className="flex items-center gap-2">
+            <span className="rounded-[5px] border border-paper/30 bg-paper/15 px-1.5 py-0.5 font-mono text-[9px] font-bold">
+              {agentHealth?.active_chip ?? 'OFFLINE'}
+            </span>
+            {onToggleForceFail && agentHealth && (
+              <Button
+                variant={agentHealth.force_primary_fail ? 'terracotta' : 'stone'}
+                size="sm"
+                onClick={() => onToggleForceFail(!agentHealth.force_primary_fail)}
+                title="Simulate HTTP 429 on primary model (qwen/qwen3.8-27b) to test fallback"
+              >
+                <span>{agentHealth.force_primary_fail ? '429 FORCED (BACKUP)' : 'SIMULATE 429 FALLBACK'}</span>
+              </Button>
+            )}
+          </div>
+        }
+        bodyClassName="p-0 overflow-x-auto bg-paper"
+      >
+        {agentTrace.length === 0 ? (
+          <p className="p-4 text-center font-mono text-[11px] text-muted">
+            :: no agent calls recorded yet
+          </p>
+        ) : (
+          <table className="w-full text-left border-collapse font-mono text-[10px]">
+            <thead>
+              <tr className="border-b-2 border-ink bg-stone text-ink uppercase">
+                <th className="px-3 py-2">SURFACE</th>
+                <th className="px-3 py-2">MODEL CHIP</th>
+                <th className="px-3 py-2">LATENCY</th>
+                <th className="px-3 py-2">TOKENS</th>
+                <th className="px-3 py-2">TOOL CALLS</th>
+                <th className="px-3 py-2">FALLBACK REASON</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-ink/20">
+              {agentTrace.map((t, idx) => (
+                <tr key={`${t.ts_ms}-${idx}`}>
+                  <td className="px-3 py-1.5 font-bold uppercase">{t.surface}</td>
+                  <td className="px-3 py-1.5">
+                    <Sticker
+                      tone={t.chip.includes('FALLBACK') ? 'amber' : t.chip.includes('RULES') ? 'terracotta' : 'sage'}
+                      tilt={0}
+                      className="text-[8px]"
+                    >
+                      {t.chip}
+                    </Sticker>
+                  </td>
+                  <td className="px-3 py-1.5 tabular-nums font-bold">{t.latency_ms.toFixed(0)} ms</td>
+                  <td className="px-3 py-1.5 tabular-nums">{t.tokens ?? '—'}</td>
+                  <td className="px-3 py-1.5 text-muted">
+                    {t.tool_calls.length > 0 ? t.tool_calls.join(' · ') : '—'}
+                  </td>
+                  <td className="px-3 py-1.5 text-terracotta-ink">{t.fallback_reason ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Window>
     </div>
   );
 }

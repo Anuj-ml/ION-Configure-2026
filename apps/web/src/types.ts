@@ -196,3 +196,63 @@ export interface AgentBriefing {
   model_chip: string;
   generated_ts_ms: number;
 }
+
+export interface AgentDraftResult {
+  driver_message: string;
+  language: 'en' | 'hi' | 'mr';
+  customer_notices: { stop_id: string; message: string }[];
+  ops_log: string;
+  evidence: AgentEvidence[];
+  model_chip: string;
+}
+
+export interface AgentActivityItem {
+  id: string;
+  ts_ms: number;
+  kind: string;
+  action_id?: string | null;
+  vehicle_id?: string | null;
+  message: string;
+  model_chip?: string | null;
+}
+
+export interface AgentAutopilotDecision {
+  action_id: string;
+  decision: 'AUTO_APPROVE' | 'ESCALATE';
+  rationale: string;
+  model_chip: string;
+  ts_ms: number;
+}
+
+export interface AgentAutopilotState {
+  enabled: boolean;
+  decisions: Record<string, AgentAutopilotDecision>;
+  pre_drafts: Record<string, AgentDraftResult>;
+  activity: AgentActivityItem[];
+}
+
+export interface AgentTraceEntry {
+  ts_ms: number;
+  surface: string;
+  model: string;
+  chip: string;
+  latency_ms: number;
+  tokens: number | null;
+  tool_calls: string[];
+  fallback_reason: string | null;
+}
+
+export interface AgentHealth {
+  ok: boolean;
+  api_key_configured: boolean;
+  primary_model: string;
+  backup_model: string;
+  primary_available: boolean;
+  backup_available: boolean;
+  primary_promoted_to_backup: boolean;
+  force_primary_fail: boolean;
+  circuit_breaker_open: boolean;
+  active_model: string;
+  active_chip: string;
+  autopilot_enabled: boolean;
+}

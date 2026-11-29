@@ -1,6 +1,6 @@
-# ION Swarm Mobility — 1-click startup
+﻿# ION Swarm Mobility — 1-click startup
 # Usage: .\start-ion.ps1
-# Starts simulator (8001), ws-bridge (8000), and opens the web UI (5173)
+# Starts simulator (8001), ws-bridge (8000), agent (8002), and opens the web UI (5173)
 
 $root = $PSScriptRoot
 Set-Location $root
@@ -21,6 +21,13 @@ Start-Sleep 1
 Write-Host "[ION] Starting ws-bridge on :8000..." -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", `
     "Set-Location '$root'; .\.venv\Scripts\python.exe services/ws-bridge/main.py" `
+    -WindowStyle Normal
+
+Start-Sleep 1
+
+Write-Host "[ION] Starting ION Agent on :8002..." -ForegroundColor Cyan
+Start-Process powershell -ArgumentList "-NoExit", "-Command", `
+    "Set-Location '$root'; .\.venv\Scripts\python.exe services/agent/main.py" `
     -WindowStyle Normal
 
 Start-Sleep 1

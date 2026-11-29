@@ -5,6 +5,7 @@ import { VehicleTwinView } from './components/VehicleTwinView';
 import { StreamDagView } from './components/StreamDagView';
 import { NavShell } from './components/NavShell';
 import { useIonStream } from './hooks/useIonStream';
+import { useIonAgent } from './hooks/useIonAgent';
 import type { CityId, ViewId } from './types';
 
 const VIEW_TITLES: Record<ViewId, string> = {
@@ -21,6 +22,7 @@ export function App() {
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('VAN-32');
 
   const stream = useIonStream(city, paused);
+  const agent = useIonAgent();
 
   useEffect(() => {
     document.title = VIEW_TITLES[view];
@@ -46,6 +48,15 @@ export function App() {
           chargers={stream.chargers}
           actions={stream.actions}
           sessionTotals={stream.sessionTotals}
+          briefing={agent.briefing}
+          briefingBusy={agent.briefingBusy}
+          onRefreshBriefing={agent.refreshBriefing}
+          askHistory={agent.askHistory}
+          onAskIon={agent.askIon}
+          onDraftComms={agent.draftComms}
+          autopilot={agent.autopilot}
+          onToggleAutopilot={agent.toggleAutopilot}
+          onLogActivity={agent.logActivity}
           onSelectVehicle={(vid) => {
             setSelectedVehicleId(vid);
             setView('twin');
@@ -74,6 +85,9 @@ export function App() {
               dlqEvents={stream.dlq}
               dlqTotal={stream.dlqTotal}
               topicHistory={stream.topicHistory}
+              agentHealth={agent.health}
+              agentTrace={agent.trace}
+              onToggleForceFail={agent.toggleForceFail}
             />
           )}
         </div>
