@@ -238,7 +238,7 @@ export function StreamDagView({
             </Sticker>
           </div>
           <p className="font-mono text-[10px] text-muted border-t border-ink/20 pt-2">
-            All stream logic executes inside Condense (`tensors-ion`). Event-driven stages show last-event age when quiet.
+            All stream logic executes inside Condense (tensors-ion). Event-driven stages show last-event age when quiet.
           </p>
         </div>
       </div>

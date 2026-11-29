@@ -103,7 +103,7 @@ class FleetSimulator:
                     soc = 89.0
                     rem_km = 16.0
                 elif is_watch:
-                    soc = 43.0
+                    soc = 36.0
                     rem_km = 46.5
                 else:
                     soc = round(rng.uniform(66.0, 86.0), 1)

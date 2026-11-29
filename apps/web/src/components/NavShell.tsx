@@ -72,7 +72,7 @@ export function NavShell({
                 onClick={() => onViewChange(v.id)}
                 className={`min-h-[28px] rounded-[9px] border-2 px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'border-ink bg-chartreuse text-ink'
+                    ? 'border-ink bg-ink text-paper'
                     : 'border-transparent text-ink hover:bg-stone'
                 }`}
               >
@@ -140,7 +140,7 @@ export function NavShell({
                 onClick={() => onViewChange(v.id)}
                 className={`flex min-h-[32px] min-w-[34px] items-center justify-center rounded-[10px] border-2 transition-colors duration-150 cursor-pointer ${
                   active
-                    ? 'border-ink bg-chartreuse text-ink'
+                    ? 'border-ink bg-ink text-paper'
                     : 'border-transparent text-ink hover:bg-stone'
                 }`}
               >
