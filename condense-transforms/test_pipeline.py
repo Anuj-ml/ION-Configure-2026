@@ -46,17 +46,40 @@ def main() -> None:
         "stops": [{"stop_id": "STOP-408", "distance_km": 48.0}, {"stop_id": "STOP-409", "distance_km": 62.0}],
     })
 
-    # 1. Single-car bump -> 0 hazards
+    # 1. Single-car bump -> PENDING 1/3, NOT ACTIVE, then expires EXPIRED_UNCONFIRMED after 60s
     emits = p.process_can(can_frame("VAN-04", t0, z_shock_g=2.4))
-    assert not any(k == "hazards" for k, _, _ in emits), "Single car bump must not spawn hazard"
+    pend_docs = [d for k, _, d in emits if k == "hazards"]
+    assert len(pend_docs) == 1 and pend_docs[0]["status"] == "PENDING" and pend_docs[0]["confirming_count"] == 1
+    assert not any(d["status"] == "ACTIVE" for d in pend_docs), "Single car bump must not spawn ACTIVE hazard"
+    exp_emits = p.process_can(can_frame("VAN-04", t0 + 61_000, z_shock_g=0.2))
+    assert any(k == "hazards" and d["status"] == "EXPIRED_UNCONFIRMED" for k, _, d in exp_emits), exp_emits
 
-    # 2. Swarm hazard (3 vans) + approaching VAN-14 -> hazard + STOP_HANDOFF_AND_CHARGE
+    # 2. Swarm hazard (3 vans, waterlogging in Mumbai near Andheri Subway) -> PENDING 1/3 -> 2/3 -> ACTIVE
+    m_lat, m_lon = 19.1197, 72.8464
+    p.process_can(can_frame("VAN-21", t0 + 500, city="mumbai", lat=m_lat, lon=m_lon, speed_kmh=35.0))
+    m_emits = []
+    for i, vid in enumerate(("VAN-21", "VAN-29", "VAN-34")):
+        m_emits.extend(p.process_can(can_frame(vid, t0 + 1000 + i * 100, city="mumbai", lat=m_lat, lon=m_lon, speed_kmh=12.0, z_shock_g=0.9, abs_active=True, harsh_brake=True)))
+    m_active = [d for k, _, d in m_emits if k == "hazards" and d["status"] == "ACTIVE"]
+    assert m_active and m_active[0]["hazard_type"] == "WATERLOGGING" and m_active[0]["place_name"] == "Andheri Subway", m_active
+
+    # 2b. Bengaluru swarm hazard (3 vans) + approaching VAN-14 -> ACTIVE POTHOLE + STOP_HANDOFF_AND_CHARGE
     for vid in ("VAN-03", "VAN-11", "VAN-16"):
-        emits.extend(p.process_can(can_frame(vid, t0 + 1000, lat=12.9716, lon=77.5946, z_shock_g=2.1, abs_active=True, harsh_brake=True)))
-    assert any(k == "hazards" and d["status"] == "ACTIVE" for k, _, d in emits), "3-van shock must spawn ACTIVE hazard"
+        emits.extend(p.process_can(can_frame(vid, t0 + 62_000, lat=12.9716, lon=77.5946, z_shock_g=2.3, abs_active=False, harsh_brake=False)))
+    assert any(k == "hazards" and d["status"] == "ACTIVE" and d["hazard_type"] == "POTHOLE" for k, _, d in emits), "3-van shock must spawn ACTIVE hazard"
 
-    emits14 = p.process_can(can_frame("VAN-14", t0 + 2000, soc_pct=33.0))
-    assert any(k == "dispatch" and d["action_type"] == "STOP_HANDOFF_AND_CHARGE" for k, _, d in emits14), emits14
+    emits14 = p.process_can(can_frame("VAN-14", t0 + 63_000, soc_pct=33.0))
+    acts14 = [d for k, _, d in emits14 if k == "dispatch" and d["action_type"] == "STOP_HANDOFF_AND_CHARGE"]
+    assert acts14 and acts14[0]["status"] == "PROPOSED", emits14
+    aid = acts14[0]["action_id"]
+
+    # F1 Ack -> APPROVED -> margin recovers -> RESOLVED
+    ack_emits = p.process_ack({"action_id": aid, "decision": "APPROVED", "reason": None, "decided_ts_ms": t0 + 63_500})
+    assert ack_emits and ack_emits[0][2]["status"] == "APPROVED"
+    p.process_job({"vehicle_id": "VAN-14", "city": "bengaluru", "remaining_route_km": 18.0, "hub_return_km": 6.5, "stops": []})
+    res_emits = p.process_can(can_frame("VAN-14", t0 + 64_000, soc_pct=65.0))
+    res_docs = [d for k, _, d in res_emits if k == "dispatch" and d["action_id"] == aid]
+    assert res_docs and res_docs[0]["status"] == "RESOLVED" and res_docs[0]["realized_cost_avoided_inr"] > 0, res_docs
 
     # 3. Ghost charger (2 vans dwell 0A at CHG-BLR-03)
     for vid in ("VAN-05", "VAN-12"):
@@ -75,9 +98,9 @@ def main() -> None:
     assert any(k == "dispatch" and d["action_type"] == "UNPLUG_NOW" for k, _, d in u_emits), u_emits
 
     # 4. Corrupt CAN & tunnel backfill -> DLQ
-    dlq1 = p.process_can(can_frame("VAN-04", t0 + 3000, soc_pct=144.0))
-    dlq2 = p.process_can(can_frame("VAN-04", t0 - 90_000))
-    dlq3 = p.process_can(can_frame("VAN-04", t0 + 4000, lat=15.0))
+    dlq1 = p.process_can(can_frame("VAN-04", t0 + 65_000, soc_pct=144.0))
+    dlq2 = p.process_can(can_frame("VAN-04", t0 - 30_000))
+    dlq3 = p.process_can(can_frame("VAN-04", t0 + 66_000, lat=15.0))
     assert dlq1[0][2]["reject_reason"] == "PHYSICS_OOB"
     assert dlq2[0][2]["reject_reason"] == "LATE_TUNNEL_BACKFILL"
     assert dlq3[0][2]["reject_reason"] == "GPS_TELEPORT"

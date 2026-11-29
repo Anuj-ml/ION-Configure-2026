@@ -33,16 +33,28 @@ export interface VehicleTwin {
   status: 'NOMINAL' | 'DEFICIT_RISK' | 'CHARGING';
 }
 
+export interface HazardEvidence {
+  vehicle_id: string;
+  ts_ms: number;
+  z_shock_g: number;
+  abs_active: boolean;
+}
+
 export interface HazardGeofence {
   hazard_id: string;
   h3_index: string;
   city: CityId;
-  hazard_type: string;
+  hazard_type: 'POTHOLE' | 'WATERLOGGING' | 'BRAKE_ZONE' | string;
+  place_name?: string;
+  confidence?: number;
+  confirming_count?: number;
+  evidence?: HazardEvidence[];
+  clear_passes?: number;
   severity: number;
   confirming_vehicles: string[];
   spawned_ts_ms: number;
   expires_ts_ms: number;
-  status: 'ACTIVE' | 'CLEARING' | 'EXPIRED';
+  status: 'PENDING' | 'ACTIVE' | 'CLEARING' | 'EXPIRED' | 'EXPIRED_UNCONFIRMED';
 }
 
 export interface WaveSlot {
@@ -79,19 +91,34 @@ export interface CausalStep {
   latency_ms: number;
 }
 
+export interface SessionTotals {
+  actions: number;
+  realized_inr: number;
+  cost_of_inaction_inr: number;
+  sla_min_saved: number;
+  wasted_trips_avoided: number;
+}
+
 export interface DispatchAction {
   action_id: string;
   created_ts_ms: number;
+  decision_deadline_ts_ms?: number;
+  status?: 'PROPOSED' | 'APPROVED' | 'OVERRIDDEN' | 'EXPIRED_UNACTIONED' | 'RESOLVED';
   city: CityId;
   action_type: 'STOP_HANDOFF_AND_CHARGE' | 'PARTIAL_CHARGE' | 'UNPLUG_NOW' | 'ADVISORY' | 'REROUTE';
   primary_vehicle_id: string;
   partner_vehicle_id: string | null;
   target_charger_id: string;
+  skipped_ghost_charger_ids?: string[];
   transferred_stops: string[];
   target_soc_pct: number;
   est_charge_min: number;
   est_sla_saved_min: number;
   est_cost_avoided_inr: number;
+  realized_sla_saved_min?: number | null;
+  realized_cost_avoided_inr?: number | null;
+  override_reason?: string | null;
+  session_totals?: SessionTotals;
   summary: string;
   causal_chain: CausalStep[];
 }
@@ -113,5 +140,6 @@ export interface PipelineMetrics {
   dlq_count_by_city?: Record<string, number>;
   topic_rates: Record<string, number>;
   stage_transform_ms?: Record<string, number | null>;
+  session_totals?: SessionTotals;
   active_clients: number;
 }

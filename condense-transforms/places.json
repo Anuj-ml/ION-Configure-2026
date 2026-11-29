@@ -1,0 +1,42 @@
+{
+  "bengaluru": {
+    "fallback_road": "Outer Ring Road",
+    "landmarks": [
+      { "name": "Indiranagar 100ft Rd", "lat": 12.9784, "lon": 77.6408 },
+      { "name": "Koramangala Sony World", "lat": 12.9352, "lon": 77.6245 },
+      { "name": "Whitefield ITPL", "lat": 12.9855, "lon": 77.7366 },
+      { "name": "HSR Sector 2 BDA", "lat": 12.9121, "lon": 77.6446 },
+      { "name": "Silk Board Junction", "lat": 12.9177, "lon": 77.6238 },
+      { "name": "Domlur Flyover", "lat": 12.9610, "lon": 77.6387 },
+      { "name": "MG Road Trinity", "lat": 12.9733, "lon": 77.6174 },
+      { "name": "Marathahalli Bridge", "lat": 12.9569, "lon": 77.7011 },
+      { "name": "Bellandur EcoSpace", "lat": 12.9279, "lon": 77.6762 },
+      { "name": "HAL Old Airport Rd", "lat": 12.9592, "lon": 77.6645 },
+      { "name": "KR Puram Hanging Bridge", "lat": 13.0012, "lon": 77.6956 },
+      { "name": "Kundalahalli Gate", "lat": 12.9574, "lon": 77.7155 },
+      { "name": "Ejipura Signal", "lat": 12.9426, "lon": 77.6295 },
+      { "name": "Brookefield Junction", "lat": 12.9665, "lon": 77.7186 },
+      { "name": "Ulsoor Lake", "lat": 12.9817, "lon": 77.6203 }
+    ]
+  },
+  "mumbai": {
+    "fallback_road": "Western Express Hwy",
+    "landmarks": [
+      { "name": "Andheri Subway", "lat": 19.1197, "lon": 72.8464 },
+      { "name": "Kurla", "lat": 19.0726, "lon": 72.8794 },
+      { "name": "BKC G-Block", "lat": 19.0653, "lon": 72.8680 },
+      { "name": "Bandra Reclamation", "lat": 19.0510, "lon": 72.8246 },
+      { "name": "Worli Sea Face", "lat": 19.0094, "lon": 72.8152 },
+      { "name": "Lower Parel Kamala Mills", "lat": 18.9977, "lon": 72.8376 },
+      { "name": "Andheri East MIDC", "lat": 19.1136, "lon": 72.8697 },
+      { "name": "Dadar TT Circle", "lat": 19.0178, "lon": 72.8478 },
+      { "name": "Mahim Causeway", "lat": 19.0412, "lon": 72.8404 },
+      { "name": "Sion Circle", "lat": 19.0434, "lon": 72.8617 },
+      { "name": "Powai Hiranandani", "lat": 19.1176, "lon": 72.9060 },
+      { "name": "Santacruz WEH", "lat": 19.0825, "lon": 72.8511 },
+      { "name": "Vile Parle East", "lat": 19.0990, "lon": 72.8535 },
+      { "name": "Prabhadevi Siddhivinayak", "lat": 19.0169, "lon": 72.8304 },
+      { "name": "Bandra Kurla Complex", "lat": 19.0674, "lon": 72.8648 }
+    ]
+  }
+}

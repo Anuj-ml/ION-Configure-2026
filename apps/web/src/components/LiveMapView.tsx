@@ -6,11 +6,13 @@ import { H3HexagonLayer } from '@deck.gl/geo-layers';
 import { cellToLatLng } from 'h3-js';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertTriangle, ArrowUpRight, Minus, Plus, Search, ShieldAlert, Zap } from 'lucide-react';
-import type { ChargerTruth, CityId, DispatchAction, HazardGeofence, VehicleTwin } from '../types';
+import type { ChargerTruth, CityId, DispatchAction, HazardGeofence, SessionTotals, VehicleTwin } from '../types';
 import { Barcode, Button, Chip, Sticker, Tile, Window } from './ui';
 
 const SIM_BASE = import.meta.env.VITE_SIM_URL || 'http://localhost:8001';
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+const OVERRIDE_REASONS = ['Driver unavailable', 'Charger known bad', 'Customer priority', 'Other'];
 
 const CITY_CAMERA: Record<
   CityId,
@@ -50,6 +52,7 @@ interface LiveMapViewProps {
   hazards: Record<string, HazardGeofence>;
   chargers: Record<string, ChargerTruth>;
   actions: DispatchAction[];
+  sessionTotals: SessionTotals;
   onSelectVehicle: (vid: string) => void;
 }
 
@@ -94,12 +97,40 @@ function buildCurvePaths(
   return segs;
 }
 
+function CountdownRing({ deadlineMs, nowMs }: { deadlineMs: number; nowMs: number }) {
+  const totalSec = 120;
+  const remSec = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+  const frac = Math.min(1, remSec / totalSec);
+  const r = 11;
+  const c = 2 * Math.PI * r;
+  return (
+    <div className="inline-flex items-center gap-1" title={`${remSec}s until decision expires`}>
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+        <circle cx="14" cy="14" r={r} fill="#F5F4EF" stroke="#181A18" strokeWidth="2" />
+        <circle
+          cx="14"
+          cy="14"
+          r={r - 2}
+          fill="none"
+          stroke={remSec <= 25 ? '#E46A4D' : '#181A18'}
+          strokeWidth="3"
+          strokeDasharray={c}
+          strokeDashoffset={c * (1 - frac)}
+          transform="rotate(-90 14 14)"
+        />
+      </svg>
+      <span className="font-mono text-[10px] font-bold tabular-nums">{remSec}s</span>
+    </div>
+  );
+}
+
 export function LiveMapView({
   city,
   twins,
   hazards,
   chargers,
   actions,
+  sessionTotals,
   onSelectVehicle,
 }: LiveMapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -118,12 +149,41 @@ export function LiveMapView({
   });
   const [chaosOpen, setChaosOpen] = useState(false);
   const [chaosBusy, setChaosBusy] = useState<string | null>(null);
+  const [ackBusyId, setAckBusyId] = useState<string | null>(null);
+  const [overrideMenuId, setOverrideMenuId] = useState<string | null>(null);
+  const [selectedChargerId, setSelectedChargerId] = useState<string | null>(null);
+  const [swarmType, setSwarmType] = useState<'pothole' | 'waterlogging' | 'brake_zone'>(
+    city === 'mumbai' ? 'waterlogging' : 'pothole',
+  );
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [statusMsg, setStatusMsg] = useState('');
 
+  useEffect(() => {
+    setSwarmType(city === 'mumbai' ? 'waterlogging' : 'pothole');
+    setSelectedChargerId(null);
+  }, [city]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const twinList = useMemo(() => Object.values(twins), [twins]);
-  const hazardList = useMemo(
-    () => Object.values(hazards).filter((h) => h.status !== 'EXPIRED'),
+  const allProofHazards = useMemo(
+    () =>
+      Object.values(hazards)
+        .filter((h) => h.status !== 'EXPIRED')
+        .sort((a, b) => b.spawned_ts_ms - a.spawned_ts_ms),
     [hazards],
+  );
+  // LIVE HAZARDS only counts ACTIVE / CLEARING (never PENDING or EXPIRED_UNCONFIRMED)
+  const liveHazards = useMemo(
+    () => allProofHazards.filter((h) => h.status === 'ACTIVE' || h.status === 'CLEARING'),
+    [allProofHazards],
+  );
+  const mapHazards = useMemo(
+    () => allProofHazards.filter((h) => h.status !== 'EXPIRED_UNCONFIRMED'),
+    [allProofHazards],
   );
   const chargerList = useMemo(() => Object.values(chargers), [chargers]);
 
@@ -289,11 +349,12 @@ export function LiveMapView({
         const proposedSegments: { path: [number, number][] }[] = [];
         const approvedPaths: { path: [number, number][] }[] = [];
         if (layers.handoffs) {
-          for (const act of actions.slice(0, 5)) {
-            if (Date.now() - act.created_ts_ms > 120_000) continue;
+          for (const act of actions.slice(0, 8)) {
+            if (act.status === 'OVERRIDDEN' || act.status === 'EXPIRED_UNACTIONED') continue;
+            if (Date.now() - act.created_ts_ms > 240_000) continue;
             const pv = twins[act.primary_vehicle_id];
             if (!pv) continue;
-            const isApproved = false; // Phase C wires APPROVED lifecycle
+            const isSolid = act.status === 'APPROVED' || act.status === 'RESOLVED';
             const pairs: [[number, number], [number, number]][] = [];
             if (act.partner_vehicle_id && twins[act.partner_vehicle_id]) {
               const partner = twins[act.partner_vehicle_id];
@@ -304,9 +365,9 @@ export function LiveMapView({
               pairs.push([[pv.lon, pv.lat], [ch.lon, ch.lat]]);
             }
             for (const [s, d] of pairs) {
-              const curves = buildCurvePaths(s, d, !isApproved);
+              const curves = buildCurvePaths(s, d, !isSolid);
               for (const c of curves) {
-                if (isApproved) approvedPaths.push({ path: c });
+                if (isSolid) approvedPaths.push({ path: c });
                 else proposedSegments.push({ path: c });
               }
             }
@@ -321,11 +382,27 @@ export function LiveMapView({
           }))
           .filter((t) => t.path.length >= 2);
 
+        const pendingHexes = mapHazards.filter((h) => h.status === 'PENDING');
+        const activeHexes = mapHazards.filter((h) => h.status !== 'PENDING');
+
         const deckLayers = [
           layers.hazards &&
             new H3HexagonLayer<HazardGeofence>({
+              id: 'ion-h3-pending',
+              data: pendingHexes,
+              pickable: true,
+              wireframe: true,
+              filled: true,
+              extruded: false,
+              getHexagon: (d) => d.h3_index,
+              getFillColor: [141, 132, 242, 40],
+              getLineColor: [242, 181, 68, 255],
+              lineWidthMinPixels: 2.5,
+            }),
+          layers.hazards &&
+            new H3HexagonLayer<HazardGeofence>({
               id: 'ion-h3-hazards',
-              data: hazardList,
+              data: activeHexes,
               pickable: true,
               wireframe: true,
               filled: true,
@@ -352,7 +429,7 @@ export function LiveMapView({
               id: 'ion-arcs-proposed',
               data: proposedSegments,
               getPath: (d: { path: [number, number][] }) => d.path,
-              getColor: [141, 132, 242, 215],
+              getColor: [141, 132, 242, 165],
               getWidth: 3,
               widthMinPixels: 2.5,
               capRounded: true,
@@ -363,8 +440,8 @@ export function LiveMapView({
               data: approvedPaths,
               getPath: (d: { path: [number, number][] }) => d.path,
               getColor: [220, 243, 118, 255],
-              getWidth: 4,
-              widthMinPixels: 3.5,
+              getWidth: 4.5,
+              widthMinPixels: 4,
               capRounded: true,
             }),
           // Status-colored outer ring
@@ -411,9 +488,9 @@ export function LiveMapView({
     };
     rafId = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(rafId);
-  }, [actions, chargers, hazardList, layers, onSelectVehicle, search, twins]);
+  }, [actions, chargers, layers, mapHazards, onSelectVehicle, search, twins]);
 
-  // Square paper-label badge caps for chargers & H3 hazard TTL markers
+  // Square paper-label badge caps for chargers & H3 hazard TTL / pending pills
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -422,10 +499,12 @@ export function LiveMapView({
 
     if (layers.chargers) {
       for (const ch of chargerList) {
-        const el = document.createElement('div');
-        el.className = 'flex flex-col items-center pointer-events-auto select-none';
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'flex flex-col items-center pointer-events-auto select-none cursor-pointer focus:outline-none';
+        const isGhost = ch.verified_status === 'GHOST';
         const badgeColor =
-          ch.verified_status === 'GHOST'
+          isGhost
             ? 'bg-terracotta text-ink'
             : ch.verified_status === 'DERATED'
               ? 'bg-amber text-ink'
@@ -433,18 +512,19 @@ export function LiveMapView({
                 ? 'bg-periwinkle text-ink'
                 : 'bg-sage text-ink';
         const label =
-          ch.verified_status === 'GHOST'
-            ? '✕ GHOST'
+          isGhost
+            ? `<span class="line-through opacity-75">API: AVAIL</span> · GHOST`
             : ch.verified_status === 'DERATED'
               ? `${Math.round(ch.effective_kw)}kW DERATED`
-              : `${Math.round(ch.effective_kw)} kW`;
+              : `${Math.round(ch.effective_kw)} kW ✓`;
 
         el.innerHTML = `
           <div class="px-2 py-1 rounded-[8px] text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18] ${badgeColor}">${label}</div>
           <div class="w-0.5 h-4 bg-paper"></div>
           <div class="w-2.5 h-2.5 rounded-[3px] bg-paper border-2 border-ink"></div>
         `;
-        el.title = `${ch.name} (${ch.verified_status})`;
+        el.title = `${ch.name} (${ch.verified_status}) — click for fleet truth evidence`;
+        el.onclick = () => setSelectedChargerId(ch.charger_id);
         const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
           .setLngLat([ch.lon, ch.lat])
           .addTo(map);
@@ -453,22 +533,32 @@ export function LiveMapView({
     }
 
     if (layers.hazards) {
-      for (const haz of hazardList) {
+      for (const haz of mapHazards) {
         const [lat, lon] = cellToLatLng(haz.h3_index);
         const el = document.createElement('div');
         el.className = 'flex flex-col items-center pointer-events-none select-none';
-        el.innerHTML = `
-          <div class="px-2 py-0.5 rounded-[8px] bg-paper text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${formatTtl(haz.expires_ts_ms)}</div>
-          <div class="w-0.5 h-6 bg-terracotta"></div>
-          <div class="w-2.5 h-2.5 rounded-[3px] bg-terracotta border-2 border-ink"></div>
-        `;
+        if (haz.status === 'PENDING') {
+          const cnt = haz.confirming_count ?? haz.confirming_vehicles.length;
+          el.innerHTML = `
+            <div class="px-2 py-0.5 rounded-[8px] bg-amber text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${cnt}/3 PENDING</div>
+            <div class="w-0.5 h-4 bg-amber"></div>
+            <div class="w-2.5 h-2.5 rounded-[3px] bg-amber border-2 border-ink"></div>
+          `;
+        } else {
+          const title = haz.place_name ? `${haz.place_name} · ` : '';
+          el.innerHTML = `
+            <div class="px-2 py-0.5 rounded-[8px] bg-paper text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${title}${formatTtl(haz.expires_ts_ms)}</div>
+            <div class="w-0.5 h-6 bg-terracotta"></div>
+            <div class="w-2.5 h-2.5 rounded-[3px] bg-terracotta border-2 border-ink"></div>
+          `;
+        }
         const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
           .setLngLat([lon, lat])
           .addTo(map);
         markersRef.current.push(marker);
       }
     }
-  }, [chargerList, hazardList, layers.chargers, layers.hazards]);
+  }, [chargerList, layers.chargers, layers.hazards, mapHazards, nowMs]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -479,7 +569,7 @@ export function LiveMapView({
       mapRef.current.flyTo({ center: [hitVan.lon, hitVan.lat], zoom: 14.5, duration: 750 });
       return;
     }
-    const hitHaz = hazardList.find((h) => h.h3_index.toLowerCase().includes(q));
+    const hitHaz = mapHazards.find((h) => h.h3_index.toLowerCase().includes(q));
     if (hitHaz) {
       const [lat, lon] = cellToLatLng(hitHaz.h3_index);
       mapRef.current.flyTo({ center: [lon, lat], zoom: 14.8, duration: 750 });
@@ -489,11 +579,12 @@ export function LiveMapView({
   const triggerChaos = async (id: string, label: string) => {
     setChaosBusy(id);
     try {
-      const res = await fetch(`${SIM_BASE}/chaos/${id}?city=${city}`, { method: 'POST' });
+      const qs = id === 'swarm-hazard' ? `city=${city}&type=${swarmType}` : `city=${city}`;
+      const res = await fetch(`${SIM_BASE}/chaos/${id}?${qs}`, { method: 'POST' });
       const data = await res.json();
       setStatusMsg(`${label} injected into Condense (${city})`);
       if (data.lat && data.lon && mapRef.current) {
-        mapRef.current.flyTo({ center: [data.lon, data.lat], zoom: 13.2, duration: 750 });
+        mapRef.current.flyTo({ center: [data.lon, data.lat], zoom: 13.4, duration: 750 });
       }
     } catch {
       setStatusMsg(`Simulator unreachable at ${SIM_BASE}`);
@@ -502,8 +593,31 @@ export function LiveMapView({
     }
   };
 
+  const handleAck = async (actionId: string, decision: 'APPROVED' | 'OVERRIDDEN', reason?: string) => {
+    setAckBusyId(actionId);
+    setOverrideMenuId(null);
+    try {
+      await fetch(`${API_BASE}/api/actions/${actionId}/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, reason: reason ?? null }),
+      });
+      setStatusMsg(`Action ${actionId} -> ${decision} via ion.actions.ack`);
+    } catch {
+      setStatusMsg(`ws-bridge unreachable at ${API_BASE}`);
+    } finally {
+      setAckBusyId(null);
+    }
+  };
+
   const deficitCount = twinList.filter((v) => v.status === 'DEFICIT_RISK').length;
-  const visibleActions = actions.slice(0, 4);
+  const visibleActions = actions.slice(0, 5);
+  const atRiskInr =
+    sessionTotals.cost_of_inaction_inr +
+    actions
+      .filter((a) => !a.status || a.status === 'PROPOSED')
+      .reduce((s, a) => s + a.est_cost_avoided_inr, 0);
+  const selectedCharger = selectedChargerId ? chargers[selectedChargerId] : null;
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-night">
@@ -545,18 +659,53 @@ export function LiveMapView({
         </button>
       </Tile>
 
-      {/* Left Paper Label Stack */}
+      {/* Top-Right Session Totals Strip (F1 + F3) */}
+      <Tile
+        tone="paper"
+        shadowOn="night"
+        className="fixed right-[118px] top-[72px] z-20 hidden lg:flex items-center gap-3 px-3 py-1.5"
+      >
+        <div className="flex flex-col">
+          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">₹ AVOIDED</span>
+          <span className="font-mono text-[12px] font-bold text-sage-ink tabular-nums">
+            ₹{sessionTotals.realized_inr}
+          </span>
+        </div>
+        <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
+        <div className="flex flex-col">
+          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">₹ AT RISK</span>
+          <span className="font-mono text-[12px] font-bold text-terracotta-ink tabular-nums">
+            ₹{atRiskInr}
+          </span>
+        </div>
+        <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
+        <div className="flex flex-col">
+          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">SLA SAVED</span>
+          <span className="font-mono text-[12px] font-bold text-ink tabular-nums">
+            {sessionTotals.sla_min_saved}m
+          </span>
+        </div>
+        <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
+        <div className="flex flex-col">
+          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">WASTED TRIPS AVOIDED</span>
+          <span className="font-mono text-[12px] font-bold text-ink tabular-nums">
+            {sessionTotals.wasted_trips_avoided}
+          </span>
+        </div>
+      </Tile>
+
+      {/* Left Paper Label Stack + SWARM_PROOF Window */}
       <section
         aria-label="Fleet pulse overview"
-        className="pointer-events-none fixed left-[84px] top-[72px] z-20 flex w-[276px] flex-col gap-3"
+        className="pointer-events-none fixed left-[84px] top-[72px] bottom-4 z-20 flex w-[288px] flex-col gap-2.5 overflow-y-auto pr-1"
       >
-        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-4">
+        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3.5">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h1 className="font-display text-[26px] leading-none text-ink uppercase">
+              <h1 className="font-display text-[24px] leading-none text-ink uppercase">
                 Fleet Pulse
               </h1>
-              <p className="mt-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+              <p className="mt-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
                 :: {CITY_CAMERA[city].label}
               </p>
             </div>
@@ -565,11 +714,11 @@ export function LiveMapView({
             </Sticker>
           </div>
 
-          <form onSubmit={handleSearchSubmit} className="mt-3.5">
+          <form onSubmit={handleSearchSubmit} className="mt-2.5">
             <label htmlFor="ion-map-search" className="visually-hidden">
               Search vehicle ID or H3 hex
             </label>
-            <div className="ion-stone flex items-center gap-2 px-2.5 py-1.5">
+            <div className="ion-stone flex items-center gap-2 px-2.5 py-1">
               <Search className="h-3.5 w-3.5 text-ink" aria-hidden="true" />
               <input
                 id="ion-map-search"
@@ -583,11 +732,11 @@ export function LiveMapView({
           </form>
         </Tile>
 
-        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3.5">
+        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3">
           <p className="font-mono text-[10px] font-bold tracking-[0.12em] text-muted uppercase">
             :: ACTIVE LAYERS
           </p>
-          <div className="mt-2 flex flex-wrap gap-1.5">
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
             {(
               [
                 { key: 'hazards', label: 'HAZARDS', tone: 'terracotta' },
@@ -610,37 +759,127 @@ export function LiveMapView({
         </Tile>
 
         <div className="pointer-events-auto grid grid-cols-2 gap-2.5">
-          <Tile tone="paper" shadowOn="night" className="p-3.5">
+          <Tile tone="paper" shadowOn="night" className="p-3">
             <span className="font-mono text-[10px] font-bold tracking-[0.1em] text-muted uppercase">
               :: ACTIVE VANS
             </span>
-            <p className="mt-1 font-display text-[28px] leading-none text-ink tabular-nums">
+            <p className="mt-1 font-display text-[26px] leading-none text-ink tabular-nums">
               {twinList.length || 18}
             </p>
             <span className="mt-1 inline-block font-mono text-[10px] font-semibold text-muted tabular-nums">
               {deficitCount} deficit risk
             </span>
           </Tile>
-          <Tile tone="paper" shadowOn="night" className="p-3.5">
+          <Tile tone="paper" shadowOn="night" className="p-3">
             <span className="font-mono text-[10px] font-bold tracking-[0.1em] text-muted uppercase">
               :: LIVE HAZARDS
             </span>
             <p
-              className={`mt-1 font-display text-[28px] leading-none tabular-nums ${
-                hazardList.length > 0 ? 'text-terracotta-ink' : 'text-ink'
+              className={`mt-1 font-display text-[26px] leading-none tabular-nums ${
+                liveHazards.length > 0 ? 'text-terracotta-ink' : 'text-ink'
               }`}
             >
-              {hazardList.length}
+              {liveHazards.length}
             </p>
             <span className="mt-1 inline-block font-mono text-[10px] font-semibold text-muted">
-              H3 res-9
+              H3 res-9 (3/3)
             </span>
           </Tile>
         </div>
+
+        {/* SWARM_PROOF Window (F2) */}
+        <Window
+          title="SWARM_PROOF"
+          headerTone={liveHazards.length > 0 ? 'terracotta' : 'stone'}
+          badge={
+            <span className="rounded-[6px] border border-current px-1.5 py-0.5 font-mono text-[9px] font-bold tabular-nums">
+              {allProofHazards.length}
+            </span>
+          }
+          className="pointer-events-auto"
+          bodyClassName="p-2.5 space-y-2 max-h-[250px] overflow-y-auto"
+        >
+          {allProofHazards.length === 0 ? (
+            <p className="py-2 text-center font-mono text-[10px] text-muted">
+              :: awaiting 3-van H3 consensus
+            </p>
+          ) : (
+            allProofHazards.slice(0, 4).map((h) => {
+              const cnt = h.confirming_count ?? h.confirming_vehicles.length;
+              const isLocked = h.status === 'ACTIVE' || h.status === 'CLEARING';
+              const isExpiredUnconf = h.status === 'EXPIRED_UNCONFIRMED';
+              const clearPasses = h.clear_passes ?? 0;
+              return (
+                <div
+                  key={h.h3_index}
+                  onClick={() => {
+                    if (mapRef.current) {
+                      const [lat, lon] = cellToLatLng(h.h3_index);
+                      mapRef.current.flyTo({ center: [lon, lat], zoom: 14.5, duration: 700 });
+                    }
+                  }}
+                  className="cursor-pointer rounded-[10px] border-2 border-ink bg-stone p-2 text-ink shadow-[2px_2px_0_#181A18]"
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <span className="font-mono text-[11px] font-bold leading-tight">
+                      {h.place_name || h.h3_index.slice(0, 10)}
+                    </span>
+                    <Sticker
+                      tone={isLocked ? 'terracotta' : isExpiredUnconf ? 'ink' : 'amber'}
+                      tilt={-2}
+                      className="text-[8px] shrink-0"
+                    >
+                      {isLocked ? `LOCKED · ${h.hazard_type}` : isExpiredUnconf ? 'EXPIRED 1/3' : `${Math.min(cnt, 3)}/3 PENDING`}
+                    </Sticker>
+                  </div>
+
+                  {/* Confidence meter 1/3 -> 2/3 -> 3/3 */}
+                  <div className="mt-1.5 flex items-center gap-1">
+                    {[1, 2, 3].map((step) => (
+                      <div
+                        key={step}
+                        className={`h-2 flex-1 rounded-[3px] border border-ink ${
+                          cnt >= step
+                            ? isLocked
+                              ? 'bg-terracotta'
+                              : 'bg-amber'
+                            : 'bg-paper'
+                        }`}
+                      />
+                    ))}
+                    <span className="ml-1 font-mono text-[9px] font-bold tabular-nums">
+                      {Math.min(cnt, 3)}/3
+                    </span>
+                  </div>
+
+                  {/* Evidence ticks per confirming van */}
+                  {h.evidence && h.evidence.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {h.evidence.map((ev) => (
+                        <span
+                          key={ev.vehicle_id}
+                          className="rounded border border-ink bg-paper px-1 py-0.5 font-mono text-[8px] font-semibold tabular-nums"
+                        >
+                          {ev.vehicle_id} · {ev.z_shock_g.toFixed(1)}g{ev.abs_active ? ' ABS' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* TTL & Clear-pass ticks */}
+                  <div className="mt-1.5 flex items-center justify-between font-mono text-[9px] text-muted tabular-nums">
+                    <span>{isExpiredUnconf ? 'UNCONFIRMED (60s)' : formatTtl(h.expires_ts_ms)}</span>
+                    <span>clear {clearPasses}/4</span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </Window>
       </section>
 
-      {/* Bottom-Center Chaos Bench Trigger + Paper Tray (stays clear of right DISPATCH_QUEUE) */}
-      <div className="pointer-events-none fixed left-[84px] right-[372px] bottom-4 z-20 flex flex-col items-center gap-2.5">
+      {/* Bottom-Center Chaos Bench Trigger + Paper Tray (stays clear of left stack & right DISPATCH_QUEUE) */}
+      <div className="pointer-events-none fixed left-[384px] right-[376px] bottom-4 z-20 flex flex-col items-center gap-2.5">
         <AnimatePresence>
           {chaosOpen && (
             <motion.div
@@ -655,24 +894,41 @@ export function LiveMapView({
               <Tile
                 tone="paper"
                 shadowOn="night"
-                className="flex flex-wrap items-stretch justify-center gap-2 p-2.5"
+                className="flex flex-col gap-2 p-2.5"
               >
-                {CHAOS_BUTTONS.map((btn) => (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    disabled={chaosBusy !== null}
-                    onClick={() => triggerChaos(btn.id, btn.label)}
-                    title={btn.hint}
-                    className="flex w-[168px] flex-col items-start gap-0.5 rounded-[10px] border-2 border-ink bg-stone px-2.5 py-2 text-left text-ink shadow-[2px_2px_0_#181A18] hover:bg-chartreuse active:translate-x-[1px] active:translate-y-[1px] transition-all duration-150 cursor-pointer disabled:opacity-50"
-                  >
-                    <span className="flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase">
-                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-terracotta-ink" aria-hidden="true" />
-                      <span>{chaosBusy === btn.id ? 'INJECTING…' : btn.label}</span>
-                    </span>
-                    <span className="text-[11px] leading-tight text-muted">{btn.hint}</span>
-                  </button>
-                ))}
+                <div className="flex flex-wrap items-stretch justify-center gap-2">
+                  {CHAOS_BUTTONS.map((btn) => (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      disabled={chaosBusy !== null}
+                      onClick={() => triggerChaos(btn.id, btn.label)}
+                      title={btn.hint}
+                      className="flex w-[156px] flex-col items-start gap-0.5 rounded-[10px] border-2 border-ink bg-stone px-2.5 py-1.5 text-left text-ink shadow-[2px_2px_0_#181A18] hover:bg-chartreuse active:translate-x-[1px] active:translate-y-[1px] transition-all duration-150 cursor-pointer disabled:opacity-50"
+                    >
+                      <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase">
+                        <ShieldAlert className="h-3 w-3 shrink-0 text-terracotta-ink" aria-hidden="true" />
+                        <span>{chaosBusy === btn.id ? 'INJECTING…' : btn.label}</span>
+                      </span>
+                      <span className="text-[10px] leading-tight text-muted">{btn.hint}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center justify-center gap-2 border-t border-ink/15 pt-1.5 font-mono text-[9px] text-muted">
+                  <span className="uppercase font-semibold">Swarm type:</span>
+                  {(['pothole', 'waterlogging', 'brake_zone'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setSwarmType(t)}
+                      className={`rounded border border-ink px-1.5 py-0.5 font-bold uppercase cursor-pointer ${
+                        swarmType === t ? 'bg-chartreuse text-ink' : 'bg-stone text-muted'
+                      }`}
+                    >
+                      {t.replace('_', ' ')}
+                    </button>
+                  ))}
+                </div>
               </Tile>
             </motion.div>
           )}
@@ -690,8 +946,60 @@ export function LiveMapView({
         </Button>
       </div>
 
-      {/* Right Collapsible System Window: DISPATCH_QUEUE */}
-      <div className="pointer-events-none fixed right-4 bottom-4 z-20 w-[348px] max-h-[calc(100vh-140px)] flex flex-col">
+      {/* Selected Charger Evidence Card (F3) */}
+      {selectedCharger && (
+        <div className="pointer-events-none fixed left-[384px] top-[72px] z-20 w-[300px]">
+          <Window
+            title="CHARGER_TRUTH"
+            headerTone={selectedCharger.verified_status === 'GHOST' ? 'terracotta' : 'ink'}
+            onClose={() => setSelectedChargerId(null)}
+            collapsible={false}
+            className="pointer-events-auto"
+            bodyClassName="p-3 space-y-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-mono text-[12px] font-bold text-ink">{selectedCharger.name}</p>
+                <p className="font-mono text-[10px] text-muted">{selectedCharger.charger_id}</p>
+              </div>
+              <Sticker tone={selectedCharger.verified_status === 'GHOST' ? 'terracotta' : 'sage'} tilt={-2}>
+                {selectedCharger.verified_status}
+              </Sticker>
+            </div>
+            <div className="rounded-[8px] border border-ink bg-stone px-2.5 py-1.5 font-mono text-[10px]">
+              {selectedCharger.verified_status === 'GHOST' ? (
+                <span>
+                  <span className="line-through opacity-60">API: {selectedCharger.api_status}</span>{' '}
+                  <strong className="text-terracotta-ink">→ FLEET: GHOST (0 A)</strong>
+                </span>
+              ) : (
+                <span>
+                  API: {selectedCharger.api_status} · {selectedCharger.effective_kw} kW ({selectedCharger.bays_occupied}/{selectedCharger.bays_total} bays)
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {selectedCharger.ghost_evidence_vehicles.length > 0 ? (
+                selectedCharger.ghost_evidence_vehicles.map((vid) => (
+                  <span key={vid} className="rounded border border-ink bg-terracotta px-1.5 py-0.5 font-mono text-[9px] font-bold text-ink">
+                    probe {vid} · &gt;6s dwell · 0 A
+                  </span>
+                ))
+              ) : (
+                <span className="rounded border border-ink bg-sage px-1.5 py-0.5 font-mono text-[9px] font-bold text-ink">
+                  fleet telemetry healthy
+                </span>
+              )}
+            </div>
+            <p className="font-mono text-[9px] text-muted">
+              Fleet behavior overrides the charger&apos;s own API.
+            </p>
+          </Window>
+        </div>
+      )}
+
+      {/* Right Collapsible System Window: DISPATCH_QUEUE (F1) */}
+      <div className="pointer-events-none fixed right-4 bottom-4 z-20 w-[356px] max-h-[calc(100vh-138px)] flex flex-col">
         <Window
           title="DISPATCH_QUEUE"
           headerTone="ink"
@@ -701,62 +1009,149 @@ export function LiveMapView({
             </span>
           }
           className="pointer-events-auto"
-          bodyClassName="p-3 space-y-2.5 max-h-[58vh] overflow-y-auto"
+          bodyClassName="p-3 space-y-2.5 max-h-[68vh] overflow-y-auto"
         >
           {visibleActions.length === 0 ? (
             <p className="py-4 text-center font-mono text-[11px] text-muted">
               :: awaiting Condense dispatch events
             </p>
           ) : (
-            visibleActions.map((act) => (
-              <div
-                key={act.action_id}
-                className="rounded-[12px] border-2 border-ink bg-chartreuse p-3 text-ink shadow-[3px_3px_0_#181A18]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <Sticker tone="ink" tilt={-2}>
-                    {act.action_type.replaceAll('_', ' ')}
-                  </Sticker>
-                  <span className="font-mono text-[10px] font-bold tabular-nums">
-                    {act.primary_vehicle_id}
-                  </span>
-                </div>
-                <p className="mt-2 text-[13px] font-semibold leading-snug">{act.summary}</p>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {act.causal_chain.map((c, idx) => (
-                    <span
-                      key={idx}
-                      className="rounded-[6px] border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-semibold tabular-nums"
-                    >
-                      {c.stage.slice(0, 6)} {c.latency_ms}ms
-                    </span>
-                  ))}
-                </div>
-                <div className="mt-2.5 flex items-center justify-between gap-2">
-                  <Barcode code={act.action_id} height={16} />
-                  <div className="flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-[6px] border border-ink bg-paper px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums">
-                      <Zap className="h-3 w-3" aria-hidden="true" />
-                      {act.est_sla_saved_min}m · ₹{act.est_cost_avoided_inr}
-                    </span>
+            visibleActions.map((act) => {
+              const status = act.status ?? 'PROPOSED';
+              const isProposed = status === 'PROPOSED';
+              const isApproved = status === 'APPROVED';
+              const isResolved = status === 'RESOLVED';
+              const isOverridden = status === 'OVERRIDDEN';
+              const isExpired = status === 'EXPIRED_UNACTIONED';
+              const deadlineMs = act.decision_deadline_ts_ms ?? act.created_ts_ms + 120_000;
+              const slaDisplay = isResolved ? (act.realized_sla_saved_min ?? act.est_sla_saved_min) : act.est_sla_saved_min;
+              const inrDisplay = isResolved ? (act.realized_cost_avoided_inr ?? act.est_cost_avoided_inr) : act.est_cost_avoided_inr;
+              const cardBg = isProposed
+                ? 'bg-chartreuse'
+                : isApproved
+                  ? 'bg-sage'
+                  : isResolved
+                    ? 'bg-paper'
+                    : 'bg-stone opacity-75';
+
+              return (
+                <div
+                  key={act.action_id}
+                  onClick={() => {
+                    const v = twins[act.primary_vehicle_id];
+                    if (v && mapRef.current) {
+                      mapRef.current.flyTo({ center: [v.lon, v.lat], zoom: 14.2, duration: 750 });
+                    }
+                  }}
+                  className={`cursor-pointer rounded-[12px] border-2 border-ink p-3 text-ink shadow-[3px_3px_0_#181A18] ${cardBg}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Sticker tone="ink" tilt={-2}>
+                      {act.action_type.replaceAll('_', ' ')}
+                    </Sticker>
+                    <div className="flex items-center gap-1.5">
+                      {isProposed && <CountdownRing deadlineMs={deadlineMs} nowMs={nowMs} />}
+                      <span className="rounded border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase">
+                        {isApproved ? 'APPROVED · SIM DRIVER' : status}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="mt-2 text-[12px] font-semibold leading-snug">{act.summary}</p>
+                  {isOverridden && act.override_reason && (
+                    <p className="mt-1 font-mono text-[10px] text-terracotta-ink font-semibold">
+                      Overridden: {act.override_reason}
+                    </p>
+                  )}
+
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {act.causal_chain.slice(0, 4).map((c, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded-[6px] border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-semibold tabular-nums"
+                      >
+                        {c.stage.slice(0, 6)} {c.latency_ms}ms
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <Barcode code={act.action_id} height={15} />
+                    <div className="text-right">
+                      <span className="inline-flex items-center gap-1 rounded-[6px] border border-ink bg-paper px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums">
+                        <Zap className="h-3 w-3" aria-hidden="true" />
+                        {slaDisplay}m · ₹{inrDisplay}
+                      </span>
+                      <p className="mt-0.5 font-mono text-[8px] font-bold uppercase text-ink/70">
+                        {isResolved ? 'realized (simulated)' : isExpired ? 'cost of inaction' : 'estimate'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Approve / Override Actions */}
+                  <div
+                    className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-ink/20 pt-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {isProposed && (
+                      <>
+                        <Button
+                          variant="ink"
+                          size="sm"
+                          disabled={ackBusyId === act.action_id}
+                          onClick={() => handleAck(act.action_id, 'APPROVED')}
+                        >
+                          <svg className="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                            <path d="M3 8.5l3.5 3.5L13 4.5" />
+                          </svg>
+                          <span>APPROVE</span>
+                        </Button>
+                        <Button
+                          variant="stone"
+                          size="sm"
+                          disabled={ackBusyId === act.action_id}
+                          onClick={() =>
+                            setOverrideMenuId((cur) => (cur === act.action_id ? null : act.action_id))
+                          }
+                        >
+                          <svg className="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                            <path d="M4 4l8 8M12 4l-8 8" />
+                          </svg>
+                          <span>OVERRIDE</span>
+                        </Button>
+                      </>
+                    )}
                     <Button
-                      variant="ink"
+                      variant="stone"
                       size="sm"
-                      onClick={() => {
-                        const v = twins[act.primary_vehicle_id];
-                        if (v && mapRef.current) {
-                          mapRef.current.flyTo({ center: [v.lon, v.lat], zoom: 14.4, duration: 750 });
-                        }
-                        onSelectVehicle(act.primary_vehicle_id);
-                      }}
+                      className="ml-auto"
+                      onClick={() => onSelectVehicle(act.primary_vehicle_id)}
                     >
                       <span>TWIN</span>
                       <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                     </Button>
                   </div>
+
+                  {isProposed && overrideMenuId === act.action_id && (
+                    <div
+                      className="mt-2 flex flex-wrap gap-1 rounded-[8px] border border-ink bg-paper p-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {OVERRIDE_REASONS.map((reason) => (
+                        <button
+                          key={reason}
+                          type="button"
+                          onClick={() => handleAck(act.action_id, 'OVERRIDDEN', reason)}
+                          className="rounded border border-ink bg-stone px-1.5 py-0.5 font-mono text-[9px] font-semibold hover:bg-terracotta cursor-pointer"
+                        >
+                          {reason}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </Window>
       </div>

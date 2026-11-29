@@ -47,6 +47,7 @@ export function App() {
           hazards={stream.hazards}
           chargers={stream.chargers}
           actions={stream.actions}
+          sessionTotals={stream.sessionTotals}
           onSelectVehicle={(vid) => {
             setSelectedVehicleId(vid);
             setView('twin');

@@ -17,6 +17,7 @@ PREFIX = os.getenv("KAFKA_TOPIC_PREFIX", "tensors_")
 TOPIC_IN_CAN = f"{PREFIX}ion.can.telemetry"
 TOPIC_IN_JOBS = f"{PREFIX}ion.fleet.jobs"
 TOPIC_IN_CHARGERS = f"{PREFIX}ion.grid.chargers"
+TOPIC_IN_ACK = f"{PREFIX}ion.actions.ack"
 
 OUT_TOPICS = {
     "hazards": f"{PREFIX}ion.hazards.geofences",
@@ -50,7 +51,7 @@ def main() -> None:
         "error_cb": lambda err: print(f"[condense-producer-err] {err}", flush=True),
     })
 
-    consumer.subscribe([TOPIC_IN_CAN, TOPIC_IN_JOBS, TOPIC_IN_CHARGERS])
+    consumer.subscribe([TOPIC_IN_CAN, TOPIC_IN_JOBS, TOPIC_IN_CHARGERS, TOPIC_IN_ACK])
     pipe = IonPipeline()
     running = True
 
@@ -89,6 +90,8 @@ def main() -> None:
                 pipe.process_job(payload)
             elif topic == TOPIC_IN_CHARGERS:
                 emits = pipe.process_charger(payload)
+            elif topic == TOPIC_IN_ACK:
+                emits = pipe.process_ack(payload)
             elif topic == TOPIC_IN_CAN:
                 emits = pipe.process_can(payload)
 

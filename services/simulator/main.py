@@ -4,6 +4,7 @@ import json
 import math
 import os
 import random
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import h3
-from confluent_kafka import Producer
+from confluent_kafka import Consumer, Producer
 from dotenv import load_dotenv
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,7 @@ PREFIX = os.getenv("KAFKA_TOPIC_PREFIX", "tensors_")
 TOPIC_CAN = f"{PREFIX}ion.can.telemetry"
 TOPIC_JOBS = f"{PREFIX}ion.fleet.jobs"
 TOPIC_CHARGERS = f"{PREFIX}ion.grid.chargers"
+TOPIC_DISPATCH = f"{PREFIX}ion.actions.dispatch"
 
 VANS_PER_CITY = 18
 DEFAULT_HZ = float(os.getenv("SIM_HZ", "2.0"))
@@ -68,6 +70,7 @@ class FleetSimulator:
         self.events_published = 0
         self.producer = None if dry_run else self._make_producer()
         self.vans: dict[str, dict[str, Any]] = {}
+        self.applied_actions: set[str] = set()
         self.reset_fleet()
 
     def _make_producer(self) -> Producer:
@@ -124,6 +127,9 @@ class FleetSimulator:
                     "override_until": 0.0,
                     "override_pos": None,
                     "override_shock": None,
+                    "override_abs": False,
+                    "override_brake": False,
+                    "override_speed": None,
                     "dwell_until": 0.0,
                     "dwell_pos": None,
                     "charge_until": 0.0,
@@ -211,8 +217,10 @@ class FleetSimulator:
                         v["lat"], v["lon"] = v["override_pos"]
                     if v["override_shock"] is not None:
                         z_shock = v["override_shock"]
-                        abs_active = True
-                        harsh_brake = True
+                    abs_active = bool(v.get("override_abs", False))
+                    harsh_brake = bool(v.get("override_brake", False))
+                    if v.get("override_speed") is not None:
+                        v["speed_kmh"] = float(v["override_speed"])
 
                 # Realistic EV drain + accel burst for impedance proxy
                 grade = round(max(0.0, 1.8 * math.sin(cur * 0.08) + 0.6), 2)
@@ -330,16 +338,98 @@ class FleetSimulator:
             self.producer.poll(0)
         return {"ok": True, "scenario": "single-car-bump", "city": city, "vehicle_id": vid, "h3_index": h3.latlng_to_cell(v["lat"], v["lon"], 9), "lat": v["lat"], "lon": v["lon"]}
 
-    def trigger_swarm_hazard(self, city: str = "bengaluru") -> dict[str, Any]:
+    def _publish_job_now(self, vid: str, now_ms: int | None = None) -> None:
+        v = self.vans.get(vid)
+        if not v:
+            return
+        ts_ms = now_ms or int(time.time() * 1000)
+        self._publish(
+            TOPIC_JOBS,
+            vid,
+            {
+                "vehicle_id": vid,
+                "city": v["city"],
+                "event_ts_ms": ts_ms,
+                "remaining_route_km": v["remaining_route_km"],
+                "hub_return_km": v["hub_return_km"],
+                "stops": v["stops"],
+            },
+        )
+
+    def apply_approved_action(self, act: dict[str, Any]) -> bool:
+        """Simulated driver compliance when operator approves a dispatch action."""
+        aid = act.get("action_id")
+        if not aid or act.get("status") != "APPROVED" or aid in self.applied_actions:
+            return False
+        vid = act.get("primary_vehicle_id")
+        v = self.vans.get(vid)
+        if not v:
+            return False
+        self.applied_actions.add(aid)
+        now = time.time()
+        now_ms = int(now * 1000)
+        act_type = act.get("action_type")
+        cid = act.get("target_charger_id")
+        chg = next(
+            (c for c in self.corridors.get(v["city"], {}).get("chargers", []) if c["charger_id"] == cid),
+            None,
+        )
+
+        if act_type == "UNPLUG_NOW":
+            v["charge_until"] = 0.0
+            v["is_charging"] = False
+            v["charger_id"] = None
+            v["soc_pct"] = max(float(v["soc_pct"]), 70.0)
+            v["frac"] = (v["frac"] + 0.25) % 1.0
+        elif act_type == "ADVISORY":
+            v["aggression"] = 0.18
+            v["base_speed"] = 26.0
+            v["remaining_route_km"] = max(8.0, round(v["remaining_route_km"] * 0.72, 1))
+            self._publish_job_now(vid, now_ms)
+        else:
+            xfer = set(act.get("transferred_stops") or [])
+            if xfer:
+                v["stops"] = [s for s in v["stops"] if s["stop_id"] not in xfer]
+                v["remaining_route_km"] = max(6.0, round(v["remaining_route_km"] * 0.45, 1))
+                pid = act.get("partner_vehicle_id")
+                if pid and pid in self.vans:
+                    pv = self.vans[pid]
+                    pv["remaining_route_km"] = round(pv["remaining_route_km"] + 4.0, 1)
+                    self._publish_job_now(pid, now_ms)
+            else:
+                v["remaining_route_km"] = max(8.0, round(v["remaining_route_km"] * 0.65, 1))
+            if chg is not None:
+                v["lat"], v["lon"] = chg["lat"], chg["lon"]
+                v["charger_id"] = chg["charger_id"]
+                v["charge_rated_kw"] = chg["rated_kw"]
+                v["charge_until"] = now + 18.0
+                v["is_charging"] = True
+            self._publish_job_now(vid, now_ms)
+        if self.producer:
+            self.producer.poll(0)
+        return True
+
+    def trigger_swarm_hazard(self, city: str = "bengaluru", hazard_type: str | None = None) -> dict[str, Any]:
+        htype = (hazard_type or ("waterlogging" if city == "mumbai" else "pothole")).lower()
         primary_id = "VAN-14" if city == "bengaluru" else "VAN-32"
         partner_id = "VAN-07" if city == "bengaluru" else "VAN-25"
         probes = ["VAN-03", "VAN-11", "VAN-16"] if city == "bengaluru" else ["VAN-21", "VAN-29", "VAN-34"]
         primary = self.vans[primary_id]
         pts = primary["points"]
-        # Pick corridor point slightly ahead of primary van
-        ahead_idx = (primary["idx"] + 25) % len(pts)
-        h_lat, h_lon = pts[ahead_idx]
+        if city == "mumbai" and htype == "waterlogging":
+            # Andheri Subway landmark coordinate for clear demo naming
+            h_lat, h_lon = 19.1197, 72.8464
+        else:
+            ahead_idx = (primary["idx"] + 25) % len(pts)
+            h_lat, h_lon = pts[ahead_idx]
         h_hex = h3.latlng_to_cell(h_lat, h_lon, 9)
+
+        if htype == "waterlogging":
+            shock, abs_on, brake_on, spd = 0.85, True, True, 12.0
+        elif htype == "brake_zone":
+            shock, abs_on, brake_on, spd = 0.42, False, True, 13.0
+        else:
+            shock, abs_on, brake_on, spd = 2.35, False, False, 30.0
 
         # Put primary into borderline manifest state so +8km detour creates clear deficit
         primary["soc_pct"] = 33.5
@@ -351,27 +441,30 @@ class FleetSimulator:
 
         now = time.time()
         now_ms = int(now * 1000)
-        for pid in probes:
+        for i, pid in enumerate(probes):
             pv = self.vans[pid]
             pv["override_pos"] = (h_lat, h_lon)
-            pv["override_shock"] = 2.18
+            pv["override_shock"] = shock
+            pv["override_abs"] = abs_on
+            pv["override_brake"] = brake_on
+            pv["override_speed"] = spd
             pv["override_until"] = now + 4.0
             self._publish(
                 TOPIC_CAN,
                 pid,
                 {
                     "event_id": f"evt_swarm_{uuid.uuid4().hex[:8]}",
-                    "event_ts_ms": now_ms,
+                    "event_ts_ms": now_ms + i * 120,
                     "city": city,
                     "vehicle_id": pid,
                     "lat": h_lat,
                     "lon": h_lon,
                     "heading": pv["heading"],
-                    "speed_kmh": 14.0,
+                    "speed_kmh": spd,
                     "road_grade_pct": 1.5,
-                    "z_shock_g": 2.18,
-                    "abs_active": True,
-                    "harsh_brake": True,
+                    "z_shock_g": shock,
+                    "abs_active": abs_on,
+                    "harsh_brake": brake_on,
                     "soc_pct": pv["soc_pct"],
                     "pack_voltage_v": 354.0,
                     "pack_current_a": 48.0,
@@ -381,22 +474,21 @@ class FleetSimulator:
                     "charger_id": None,
                 },
             )
-        # Emit updated job for primary immediately
-        self._publish(
-            TOPIC_JOBS,
-            primary_id,
-            {
-                "vehicle_id": primary_id,
-                "city": city,
-                "event_ts_ms": now_ms,
-                "remaining_route_km": primary["remaining_route_km"],
-                "hub_return_km": primary["hub_return_km"],
-                "stops": primary["stops"],
-            },
-        )
+        self._publish_job_now(primary_id, now_ms + 300)
         if self.producer:
             self.producer.poll(0)
-        return {"ok": True, "scenario": "swarm-hazard", "city": city, "h3_index": h_hex, "lat": h_lat, "lon": h_lon, "probes": probes, "primary_vehicle_id": primary_id, "partner_vehicle_id": partner_id}
+        return {
+            "ok": True,
+            "scenario": "swarm-hazard",
+            "hazard_type": htype.upper(),
+            "city": city,
+            "h3_index": h_hex,
+            "lat": h_lat,
+            "lon": h_lon,
+            "probes": probes,
+            "primary_vehicle_id": primary_id,
+            "partner_vehicle_id": partner_id,
+        }
 
     def trigger_ghost_charger(self, city: str = "bengaluru") -> dict[str, Any]:
         target_chg_id = "CHG-BLR-03" if city == "bengaluru" else "CHG-MUM-02"
@@ -579,6 +671,38 @@ async def lifespan(_: FastAPI):
     global sim
     sim = FleetSimulator(dry_run=os.getenv("SIM_DRY_RUN", "0") == "1")
     stop = False
+    stop_evt = threading.Event()
+
+    def dispatch_listener():
+        if sim.dry_run:
+            return
+        try:
+            consumer = Consumer({
+                "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"],
+                "security.protocol": os.environ["KAFKA_SECURITY_PROTOCOL"],
+                "sasl.mechanisms": os.environ["KAFKA_SASL_MECHANISM"],
+                "sasl.username": os.environ["KAFKA_USERNAME"],
+                "sasl.password": os.environ["KAFKA_PASSWORD"],
+                "group.id": f"{PREFIX}ion-sim-driver-{uuid.uuid4().hex[:6]}",
+                "auto.offset.reset": "latest",
+            })
+            consumer.subscribe([TOPIC_DISPATCH])
+            while not stop_evt.is_set():
+                msg = consumer.poll(0.2)
+                if msg is None or msg.error():
+                    continue
+                try:
+                    act = json.loads(msg.value().decode("utf-8"))
+                    if act.get("status") == "APPROVED":
+                        sim.apply_approved_action(act)
+                except Exception:
+                    continue
+            consumer.close()
+        except Exception as err:
+            print(f"[sim-dispatch-listener-err] {err}", flush=True)
+
+    d_thread = threading.Thread(target=dispatch_listener, daemon=True)
+    d_thread.start()
 
     async def loop():
         while not stop:
@@ -591,7 +715,9 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         stop = True
+        stop_evt.set()
         task.cancel()
+        d_thread.join(timeout=2)
         if sim.producer is not None:
             sim.producer.flush(5)
 
@@ -618,8 +744,8 @@ def chaos_single_car_bump(city: str = Query("bengaluru")):
 
 
 @app.post("/chaos/swarm-hazard")
-def chaos_swarm_hazard(city: str = Query("bengaluru")):
-    return sim.trigger_swarm_hazard(city)
+def chaos_swarm_hazard(city: str = Query("bengaluru"), type: str | None = Query(None)):
+    return sim.trigger_swarm_hazard(city, type)
 
 
 @app.post("/chaos/ghost-charger")

@@ -158,7 +158,7 @@ export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, top
   }, []);
 
   const topicNames = [
-    'ion.can.telemetry', 'ion.fleet.jobs', 'ion.grid.chargers',
+    'ion.can.telemetry', 'ion.fleet.jobs', 'ion.grid.chargers', 'ion.actions.ack',
     'ion.hazards.geofences', 'ion.vehicle.twins', 'ion.chargers.truth',
     'ion.actions.dispatch', 'ion.dlq.malformed',
   ];
@@ -221,7 +221,7 @@ export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, top
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Topic throughput */}
-          <Window title="KAFKA_TOPICS (8/9 budget)" headerTone="ink" collapsible bodyClassName="p-4" className="lg:col-span-2">
+          <Window title="KAFKA_TOPICS (9/9 budget)" headerTone="ink" collapsible bodyClassName="p-4" className="lg:col-span-2">
             {topicNames.map((topic) => {
               const rate = metrics.topic_rates[topic] ?? 0;
               const color = STAGES.find((s) => s.topicOut === topic)?.color ?? '#4D504B';

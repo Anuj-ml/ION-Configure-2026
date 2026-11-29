@@ -1,11 +1,16 @@
 """ION 5-stage stateful streaming pipeline (executed inside Condense)."""
+import json
 import math
 import os
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import h3
+
+_PLACES_PATH = Path(__file__).resolve().parent / "places.json"
+PLACES_DB: dict[str, Any] = json.loads(_PLACES_PATH.read_text(encoding="utf-8")) if _PLACES_PATH.exists() else {}
 
 REQUIRED_CAN_KEYS = (
     "event_id",
@@ -42,6 +47,41 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
+def resolve_place_name(city: str, lat: float, lon: float) -> str:
+    city_data = PLACES_DB.get(city, {})
+    best_name: str | None = None
+    best_dist = 1.5
+    for lm in city_data.get("landmarks", []):
+        d = haversine_km(lat, lon, float(lm["lat"]), float(lm["lon"]))
+        if d <= best_dist:
+            best_dist = d
+            best_name = str(lm["name"])
+    if best_name:
+        return best_name
+    road = city_data.get("fallback_road", "Corridor Road")
+    return f"Near {road}"
+
+
+def classify_hazard(observations: list[dict[str, Any]]) -> str:
+    if not observations:
+        return "POTHOLE"
+    max_z = max(float(o.get("z_shock_g", 0.0)) for o in observations)
+    any_abs = any(bool(o.get("abs_active")) for o in observations)
+    any_brake = any(bool(o.get("harsh_brake")) for o in observations)
+    max_drop = max(float(o.get("speed_drop_pct", 0.0)) for o in observations)
+    min_spd = min(float(o.get("speed_kmh", 35.0)) for o in observations)
+
+    if any_abs and (max_drop >= 0.30 or min_spd <= 20.0) and max_z < 1.8:
+        return "WATERLOGGING"
+    if any_brake and not any_abs and max_z < 1.5:
+        return "BRAKE_ZONE"
+    if max_z >= 1.8:
+        return "POTHOLE"
+    if any_abs:
+        return "WATERLOGGING"
+    return "BRAKE_ZONE" if any_brake else "POTHOLE"
+
+
 class IonPipeline:
     """Self-contained 5-stage Condense stream processor."""
 
@@ -53,7 +93,7 @@ class IonPipeline:
         self.twins_by_vid: dict[str, dict[str, Any]] = {}
 
         # Stage 2: H3 hazard consensus
-        self.shock_window: dict[str, dict[str, int]] = {}  # h3 -> {vid: ts_ms}
+        self.shock_window: dict[str, dict[str, dict[str, Any]]] = {}  # h3 -> {vid: obs}
         self.hazards: dict[str, dict[str, Any]] = {}  # h3 -> hazard_doc
         self.clear_streaks: dict[str, int] = {}
 
@@ -64,9 +104,39 @@ class IonPipeline:
         self.ghost_evidence: dict[str, set[str]] = {}  # chg_id -> {vid}
         self.derate_tracker: dict[str, dict[str, Any]] = {}  # chg_id -> state
 
-        # Stage 5: Dispatch cooldowns
+        # Stage 5: Dispatch lifecycle, cooldowns & session totals
         self.last_dispatch_ms: dict[str, int] = {}
         self.last_unplug_ms: dict[str, int] = {}
+        self.actions_by_id: dict[str, dict[str, Any]] = {}
+        self.session_totals: dict[str, int] = {
+            "actions": 0,
+            "realized_inr": 0,
+            "cost_of_inaction_inr": 0,
+            "sla_min_saved": 0,
+            "wasted_trips_avoided": 0,
+        }
+
+    def process_ack(self, ack: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+        aid = ack.get("action_id")
+        if not aid or aid not in self.actions_by_id:
+            return []
+        act = self.actions_by_id[aid]
+        if act["status"] != "PROPOSED":
+            return []
+        decision = str(ack.get("decision") or "").upper()
+        decided_ts = int(ack.get("decided_ts_ms") or time.time() * 1000)
+        if decision == "APPROVED":
+            act["status"] = "APPROVED"
+            act["decided_ts_ms"] = decided_ts
+            self.session_totals["actions"] += 1
+        elif decision == "OVERRIDDEN":
+            act["status"] = "OVERRIDDEN"
+            act["override_reason"] = ack.get("reason") or "Other"
+            act["decided_ts_ms"] = decided_ts
+        else:
+            return []
+        act["session_totals"] = dict(self.session_totals)
+        return [("dispatch", aid, dict(act))]
 
     def process_job(self, job: dict[str, Any]) -> None:
         vid = job.get("vehicle_id")
@@ -128,51 +198,115 @@ class IonPipeline:
         t_in_2 = time.time() * 1000.0
         ns2 = time.perf_counter_ns()
         cell = h3.latlng_to_cell(evt["lat"], evt["lon"], 9)
-        is_anomaly = evt["z_shock_g"] >= 1.8 or (bool(evt["abs_active"]) and bool(evt["harsh_brake"]))
-        new_hazard: dict[str, Any] | None = None
+        spd_now = float(evt["speed_kmh"])
+        prev_spd = float(prev["speed_kmh"]) if prev is not None else max(32.0, spd_now)
+        spd_drop_pct = max(0.0, (prev_spd - spd_now) / max(prev_spd, 1.0))
+        is_anomaly = float(evt["z_shock_g"]) >= 1.8 or bool(evt["abs_active"]) or bool(evt["harsh_brake"])
+        emit_hazard: dict[str, Any] | None = None
+        new_active_hazard = False
 
         if is_anomaly:
             win = self.shock_window.setdefault(cell, {})
-            win[vid] = ts_ms
-            # prune > 60s
-            win = {k: v for k, v in win.items() if ts_ms - v <= 60_000}
+            prev_count = len(win)
+            win[vid] = {
+                "ts_ms": ts_ms,
+                "z_shock_g": float(evt["z_shock_g"]),
+                "abs_active": bool(evt["abs_active"]),
+                "harsh_brake": bool(evt["harsh_brake"]),
+                "speed_kmh": spd_now,
+                "speed_drop_pct": round(spd_drop_pct, 2),
+            }
+            win = {k: v for k, v in win.items() if ts_ms - int(v["ts_ms"]) <= 60_000}
             self.shock_window[cell] = win
             self.clear_streaks[cell] = 0
-            if len(win) >= 3:
-                existing = self.hazards.get(cell)
+            count = len(win)
+            existing = self.hazards.get(cell)
+            obs_list = list(win.values())
+            evidence = [
+                {
+                    "vehicle_id": k,
+                    "ts_ms": int(v["ts_ms"]),
+                    "z_shock_g": round(float(v["z_shock_g"]), 2),
+                    "abs_active": bool(v["abs_active"]),
+                }
+                for k, v in sorted(win.items(), key=lambda kv: kv[1]["ts_ms"])
+            ]
+            h_lat, h_lon = h3.cell_to_latlng(cell)
+            place = existing["place_name"] if existing and existing.get("place_name") else resolve_place_name(city, h_lat, h_lon)
+            h_type = classify_hazard(obs_list)
+
+            if count >= 3:
                 if existing is None or existing["status"] != "ACTIVE":
                     haz = {
                         "hazard_id": f"haz_{cell[:8]}",
                         "h3_index": cell,
                         "city": city,
-                        "hazard_type": "FLOOD_OR_POTHOLE",
-                        "severity": round(min(0.98, 0.72 + 0.04 * len(win)), 2),
+                        "hazard_type": h_type,
+                        "place_name": place,
+                        "confidence": 1.0,
+                        "confirming_count": count,
+                        "evidence": evidence,
+                        "clear_passes": 0,
+                        "severity": round(min(0.98, 0.72 + 0.04 * count), 2),
                         "confirming_vehicles": sorted(win.keys()),
-                        "spawned_ts_ms": ts_ms,
+                        "spawned_ts_ms": existing["spawned_ts_ms"] if existing else ts_ms,
                         "expires_ts_ms": ts_ms + 180_000,
                         "status": "ACTIVE",
                     }
                     self.hazards[cell] = haz
-                    new_hazard = haz
+                    emit_hazard = haz
+                    new_active_hazard = True
                 else:
                     existing["confirming_vehicles"] = sorted(set(existing["confirming_vehicles"]) | set(win.keys()))
+                    existing["confirming_count"] = max(int(existing.get("confirming_count", 3)), count)
+                    existing["evidence"] = evidence
+                    existing["hazard_type"] = h_type
                     existing["expires_ts_ms"] = ts_ms + 180_000
+                    if count != prev_count:
+                        emit_hazard = dict(existing)
+            elif count != prev_count or existing is None:
+                first_ts = min(int(v["ts_ms"]) for v in obs_list)
+                haz = {
+                    "hazard_id": f"haz_{cell[:8]}",
+                    "h3_index": cell,
+                    "city": city,
+                    "hazard_type": h_type,
+                    "place_name": place,
+                    "confidence": round(count / 3.0, 2),
+                    "confirming_count": count,
+                    "evidence": evidence,
+                    "clear_passes": 0,
+                    "severity": round(0.3 + 0.2 * count, 2),
+                    "confirming_vehicles": sorted(win.keys()),
+                    "spawned_ts_ms": existing["spawned_ts_ms"] if existing else first_ts,
+                    "expires_ts_ms": first_ts + 60_000,
+                    "status": "PENDING",
+                }
+                self.hazards[cell] = haz
+                emit_hazard = haz
         elif cell in self.hazards and self.hazards[cell]["status"] == "ACTIVE":
-            if evt["z_shock_g"] < 0.7 and evt["speed_kmh"] > 25.0:
+            if float(evt["z_shock_g"]) < 0.7 and spd_now > 25.0:
                 self.clear_streaks[cell] = self.clear_streaks.get(cell, 0) + 1
+                haz = self.hazards[cell]
+                haz["clear_passes"] = self.clear_streaks[cell]
+                haz["expires_ts_ms"] = max(ts_ms + 10_000, int(haz["expires_ts_ms"]) - 25_000)
                 if self.clear_streaks[cell] >= 4:
-                    haz = self.hazards[cell]
                     haz["status"] = "CLEARING"
-                    haz["expires_ts_ms"] = ts_ms + 15_000
-                    out.append(("hazards", cell, haz))
+                    haz["expires_ts_ms"] = min(int(haz["expires_ts_ms"]), ts_ms + 15_000)
+                out.append(("hazards", cell, dict(haz)))
             else:
                 self.clear_streaks[cell] = 0
 
-        # Expire stale hazards
+        # Expire stale hazards (PENDING -> EXPIRED_UNCONFIRMED after 60s, ACTIVE/CLEARING -> EXPIRED)
         for h_cell, haz in list(self.hazards.items()):
-            if haz["status"] in ("ACTIVE", "CLEARING") and ts_ms >= haz["expires_ts_ms"]:
+            if haz["status"] == "PENDING" and ts_ms >= haz["expires_ts_ms"]:
+                haz["status"] = "EXPIRED_UNCONFIRMED"
+                self.shock_window.pop(h_cell, None)
+                out.append(("hazards", h_cell, dict(haz)))
+            elif haz["status"] in ("ACTIVE", "CLEARING") and ts_ms >= haz["expires_ts_ms"]:
                 haz["status"] = "EXPIRED"
-                out.append(("hazards", h_cell, haz))
+                self.shock_window.pop(h_cell, None)
+                out.append(("hazards", h_cell, dict(haz)))
         ns2_end = time.perf_counter_ns()
         s2_ms = round((ns2_end - ns2) / 1_000_000.0, 3)
         t_out_2 = t_in_2 + s2_ms
@@ -202,9 +336,9 @@ class IonPipeline:
             "twin": {"ts_in_ms": round(t_in_3, 3), "ts_out_ms": round(t_out_3, 3), "transform_ms": s3_ms},
             "charger": {"ts_in_ms": round(t_in_4, 3), "ts_out_ms": round(t_out_4, 3), "transform_ms": s4_ms},
         }
-        if new_hazard is not None:
-            new_hazard["stage_timings"] = {k: base_timings[k] for k in ("gatekeeper", "swarm")}
-            out.append(("hazards", cell, new_hazard))
+        if emit_hazard is not None:
+            emit_hazard["stage_timings"] = {k: base_timings[k] for k in ("gatekeeper", "swarm")}
+            out.append(("hazards", cell, dict(emit_hazard)))
         twin["stage_timings"] = {k: base_timings[k] for k in ("gatekeeper", "twin")}
         out.append(("twins", vid, twin))
         for cid in flipped_chargers:
@@ -216,15 +350,18 @@ class IonPipeline:
         # --- Stage 5: Multi-Stream Decision Join ---
         t_in_5 = time.time() * 1000.0
         ns5 = time.perf_counter_ns()
+        for lc_act in self._sweep_action_lifecycle(twin, ts_ms):
+            out.append(("dispatch", lc_act["action_id"], lc_act))
+
         targets = [twin]
-        if new_hazard is not None or flipped_chargers:
+        if new_active_hazard or flipped_chargers:
             for other in self.twins_by_vid.values():
                 if other["city"] == city and other["vehicle_id"] != vid and float(other["manifest_deficit_kwh"]) < 0:
                     targets.append(other)
         for target in targets:
             actions = self._evaluate_dispatch(
                 twin=target,
-                force_trigger=bool(new_hazard is not None or flipped_chargers),
+                force_trigger=bool(new_active_hazard or flipped_chargers),
                 flipped_chargers=flipped_chargers,
                 unplug_candidates=unplug_candidates if target is twin else [],
                 ts_ms=ts_ms,
@@ -504,6 +641,54 @@ class IonPipeline:
             "wave_slots": wave_slots,
         }
 
+    def _sweep_action_lifecycle(self, twin: dict[str, Any], ts_ms: int) -> list[dict[str, Any]]:
+        updates: list[dict[str, Any]] = []
+        vid = twin["vehicle_id"]
+        for aid, act in list(self.actions_by_id.items()):
+            if act["status"] == "PROPOSED" and ts_ms >= int(act["decision_deadline_ts_ms"]):
+                act["status"] = "EXPIRED_UNACTIONED"
+                self.session_totals["cost_of_inaction_inr"] += int(act["est_cost_avoided_inr"])
+                act["session_totals"] = dict(self.session_totals)
+                updates.append(dict(act))
+            elif act["status"] == "APPROVED" and act["primary_vehicle_id"] == vid:
+                recovered = (
+                    (act["action_type"] == "UNPLUG_NOW" and not twin["is_charging"])
+                    or (
+                        act["action_type"] != "UNPLUG_NOW"
+                        and (
+                            float(twin["manifest_deficit_kwh"]) >= 0.0
+                            or (twin["is_charging"] and twin["charger_id"] == act["target_charger_id"])
+                        )
+                    )
+                )
+                if recovered:
+                    act["status"] = "RESOLVED"
+                    margin = float(twin["manifest_deficit_kwh"])
+                    realized_sla = int(act["est_sla_saved_min"]) if margin >= 0 else max(5, int(act["est_sla_saved_min"] * 0.85))
+                    realized_inr = int(act["est_cost_avoided_inr"]) if margin >= 0 else max(250, int(act["est_cost_avoided_inr"] * 0.9))
+                    act["realized_sla_saved_min"] = realized_sla
+                    act["realized_cost_avoided_inr"] = realized_inr
+                    act["resolved_ts_ms"] = ts_ms
+                    self.session_totals["realized_inr"] += realized_inr
+                    self.session_totals["sla_min_saved"] += realized_sla
+                    act["session_totals"] = dict(self.session_totals)
+                    updates.append(dict(act))
+        return updates
+
+    def _register_action(self, act: dict[str, Any]) -> dict[str, Any]:
+        if act.get("skipped_ghost_charger_ids"):
+            self.session_totals["wasted_trips_avoided"] += 1
+        act["session_totals"] = dict(self.session_totals)
+        self.actions_by_id[act["action_id"]] = act
+        return dict(act)
+
+    def _has_open_action(self, vid: str, action_type: str | None = None) -> bool:
+        for act in self.actions_by_id.values():
+            if act["primary_vehicle_id"] == vid and act["status"] in ("PROPOSED", "APPROVED"):
+                if action_type is None or act["action_type"] == action_type:
+                    return True
+        return False
+
     def _evaluate_dispatch(
         self,
         twin: dict[str, Any],
@@ -525,24 +710,34 @@ class IonPipeline:
         # Unplug directives during wave pressure
         for cid, u_vid in unplug_candidates:
             truth = self.chargers_truth.get(cid, {})
-            if len(truth.get("wave_slots", [])) >= 2 and ts_ms - self.last_unplug_ms.get(u_vid, 0) >= DISPATCH_COOLDOWN_MS:
+            if (
+                len(truth.get("wave_slots", [])) >= 2
+                and ts_ms - self.last_unplug_ms.get(u_vid, 0) >= DISPATCH_COOLDOWN_MS
+                and not self._has_open_action(u_vid, "UNPLUG_NOW")
+            ):
                 self.last_unplug_ms[u_vid] = ts_ms
                 s5_ms = round((time.perf_counter_ns() - ns5) / 1_000_000.0, 3)
                 timings = dict(base_timings or {})
                 timings["dispatch"] = {"ts_in_ms": round(t_in_5, 3), "ts_out_ms": round(t_in_5 + s5_ms, 3), "transform_ms": s5_ms}
-                actions.append({
+                actions.append(self._register_action({
                     "action_id": f"act_{uuid.uuid4().hex[:6]}",
                     "created_ts_ms": ts_ms,
+                    "decision_deadline_ts_ms": ts_ms + 120_000,
+                    "status": "PROPOSED",
                     "city": city,
                     "action_type": "UNPLUG_NOW",
                     "primary_vehicle_id": u_vid,
                     "partner_vehicle_id": None,
                     "target_charger_id": cid,
+                    "skipped_ghost_charger_ids": [],
                     "transferred_stops": [],
                     "target_soc_pct": 68,
                     "est_charge_min": 0,
                     "est_sla_saved_min": 14,
                     "est_cost_avoided_inr": 620,
+                    "realized_sla_saved_min": None,
+                    "realized_cost_avoided_inr": None,
+                    "override_reason": None,
                     "summary": f"Unplug {u_vid} at {cid} — minimum viable SOC met; bay needed for incoming wave",
                     "stage_timings": timings,
                     "causal_chain": [
@@ -550,10 +745,12 @@ class IonPipeline:
                         {"stage": "CHARGER_TRUTH", "label": f"Bay queue >= 2 at {cid}", "latency_ms": s4_ms},
                         {"stage": "WAVE_DISPATCH", "label": f"Issued UNPLUG_NOW to {u_vid}", "latency_ms": s5_ms},
                     ],
-                })
+                }))
 
         deficit = float(twin["manifest_deficit_kwh"])
         if deficit >= 0.0:
+            return actions
+        if self._has_open_action(vid):
             return actions
         if not force_trigger and ts_ms - self.last_dispatch_ms.get(vid, 0) < DISPATCH_COOLDOWN_MS:
             return actions
@@ -566,10 +763,10 @@ class IonPipeline:
         if not verified_hubs:
             return actions
         best_hub = min(verified_hubs, key=lambda c: haversine_km(twin["lat"], twin["lon"], c["lat"], c["lon"]))
-        skipped_ghost = next(
-            (c["charger_id"] for c in self.chargers_truth.values() if c["city"] == city and c["verified_status"] == "GHOST"),
-            None,
+        skipped_ghost_ids = sorted(
+            c["charger_id"] for c in self.chargers_truth.values() if c["city"] == city and c["verified_status"] == "GHOST"
         )
+        skipped_ghost = skipped_ghost_ids[0] if skipped_ghost_ids else None
 
         # Find nearest surplus partner (manifest_deficit_kwh >= +6.0)
         partners = [
@@ -621,21 +818,27 @@ class IonPipeline:
         timings = dict(base_timings or {})
         timings["dispatch"] = {"ts_in_ms": round(t_in_5, 3), "ts_out_ms": round(t_in_5 + s5_ms, 3), "transform_ms": s5_ms}
 
-        actions.append({
+        actions.append(self._register_action({
             "action_id": f"act_{uuid.uuid4().hex[:6]}",
             "created_ts_ms": ts_ms,
+            "decision_deadline_ts_ms": ts_ms + 120_000,
+            "status": "PROPOSED",
             "city": city,
             "action_type": act_type,
             "primary_vehicle_id": vid,
             "partner_vehicle_id": partner_id,
             "target_charger_id": best_hub["charger_id"],
+            "skipped_ghost_charger_ids": skipped_ghost_ids,
             "transferred_stops": xfer,
             "target_soc_pct": target_soc,
             "est_charge_min": charge_min,
             "est_sla_saved_min": sla_min,
             "est_cost_avoided_inr": cost_inr,
+            "realized_sla_saved_min": None,
+            "realized_cost_avoided_inr": None,
+            "override_reason": None,
             "summary": summary,
             "stage_timings": timings,
             "causal_chain": chain,
-        })
+        }))
         return actions

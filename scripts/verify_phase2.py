@@ -55,12 +55,13 @@ async def run_verify() -> None:
                 assert any(f["type"] == "TWIN_UPDATE" for f in frames), "No TWIN_UPDATE from Condense within 20s"
                 print("Live Condense TWIN_UPDATE stream confirmed.")
 
-                # 1. Single-car bump -> must NOT spawn hazard
-                base_haz = sum(1 for f in frames if f["type"] == "HAZARD_UPDATE")
+                # 1. Single-car bump -> emits PENDING (1/3), must NOT spawn ACTIVE hazard
+                base_active = sum(1 for f in frames if f["type"] == "HAZARD_UPDATE" and f["payload"].get("status") == "ACTIVE")
                 await client.post("http://127.0.0.1:8001/chaos/single-car-bump?city=bengaluru")
                 await asyncio.sleep(3.0)
-                assert sum(1 for f in frames if f["type"] == "HAZARD_UPDATE") == base_haz, "Single bump falsely spawned hazard!"
-                print("1/5 single-car-bump suppressed OK.")
+                assert sum(1 for f in frames if f["type"] == "HAZARD_UPDATE" and f["payload"].get("status") == "ACTIVE") == base_active, "Single bump falsely spawned ACTIVE hazard!"
+                assert any(f["type"] == "HAZARD_UPDATE" and f["payload"].get("status") == "PENDING" for f in frames), "Single bump did not emit PENDING 1/3!"
+                print("1/5 single-car-bump PENDING 1/3 (non-ACTIVE) OK.")
 
                 # 2. Swarm hazard -> ACTIVE hazard + STOP_HANDOFF_AND_CHARGE
                 await client.post("http://127.0.0.1:8001/chaos/swarm-hazard?city=bengaluru")

@@ -10,10 +10,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from confluent_kafka import Consumer
+from confluent_kafka import Consumer, Producer
 from dotenv import load_dotenv
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
@@ -25,12 +26,19 @@ TOPIC_MAP = {
     f"{PREFIX}ion.actions.dispatch": "DISPATCH_ACTION",
     f"{PREFIX}ion.dlq.malformed": "DLQ_EVENT",
 }
+TOPIC_ACK = f"{PREFIX}ion.actions.ack"
 INPUT_METER_TOPICS = [
     f"{PREFIX}ion.can.telemetry",
     f"{PREFIX}ion.fleet.jobs",
     f"{PREFIX}ion.grid.chargers",
+    TOPIC_ACK,
 ]
 ALL_METERED_TOPICS = list(TOPIC_MAP.keys()) + INPUT_METER_TOPICS
+
+
+class AckRequest(BaseModel):
+    decision: str
+    reason: str | None = None
 
 
 class BridgeState:
@@ -39,6 +47,13 @@ class BridgeState:
         self.hazards: dict[str, dict[str, Any]] = {}
         self.chargers: dict[str, dict[str, Any]] = {}
         self.actions: deque[dict[str, Any]] = deque(maxlen=40)
+        self.session_totals: dict[str, int] = {
+            "actions": 0,
+            "realized_inr": 0,
+            "cost_of_inaction_inr": 0,
+            "sla_min_saved": 0,
+            "wasted_trips_avoided": 0,
+        }
         self.dlq: deque[dict[str, Any]] = deque(maxlen=60)
         self.dlq_by_city: dict[str, deque[dict[str, Any]]] = {
             "bengaluru": deque(maxlen=60),
@@ -82,7 +97,14 @@ class BridgeState:
         elif ftype == "CHARGER_UPDATE":
             self.chargers[payload["charger_id"]] = payload
         elif ftype == "DISPATCH_ACTION":
-            self.actions.appendleft(payload)
+            aid = payload.get("action_id")
+            idx = next((i for i, a in enumerate(self.actions) if a.get("action_id") == aid), None)
+            if idx is not None:
+                self.actions[idx] = payload
+            else:
+                self.actions.appendleft(payload)
+            if isinstance(payload.get("session_totals"), dict):
+                self.session_totals = dict(payload["session_totals"])
         elif ftype == "DLQ_EVENT":
             self.dlq.appendleft(payload)
             self.dlq_total += 1
@@ -123,6 +145,7 @@ class BridgeState:
             "dlq_count_by_city": dict(self.dlq_total_by_city),
             "topic_rates": topic_rates,
             "stage_transform_ms": stage_transform_ms,
+            "session_totals": dict(self.session_totals),
             "active_clients": len(self.clients),
         }
 
@@ -134,9 +157,10 @@ class BridgeState:
         return {
             "city": city,
             "twins": [v for v in self.twins.values() if match(v)],
-            "hazards": [v for v in self.hazards.values() if match(v) and v.get("status") != "EXPIRED"],
+            "hazards": [v for v in self.hazards.values() if match(v) and v.get("status") not in ("EXPIRED", "EXPIRED_UNCONFIRMED")],
             "chargers": [v for v in self.chargers.values() if match(v)],
             "actions": [a for a in self.actions if match(a)],
+            "session_totals": dict(self.session_totals),
             "dlq": dlq_list,
             "dlq_total": self.dlq_total if city == "all" else self.dlq_total_by_city.get(city, 0),
             "metrics": self.metrics(),
@@ -144,6 +168,23 @@ class BridgeState:
 
 
 state = BridgeState()
+ack_producer: Producer | None = None
+
+
+def get_ack_producer() -> Producer | None:
+    global ack_producer
+    if os.getenv("BRIDGE_DRY_RUN", "0") == "1":
+        return None
+    if ack_producer is None:
+        ack_producer = Producer({
+            "bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"],
+            "security.protocol": os.getenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT"),
+            "sasl.mechanisms": os.getenv("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512"),
+            "sasl.username": os.environ["KAFKA_USERNAME"],
+            "sasl.password": os.environ["KAFKA_PASSWORD"],
+            "linger.ms": 5,
+        })
+    return ack_producer
 
 
 async def broadcast(frame: dict[str, Any]) -> None:
@@ -234,6 +275,23 @@ def health():
 @app.get("/api/snapshot")
 def get_snapshot(city: str = Query("bengaluru")):
     return state.snapshot(city)
+
+
+@app.post("/api/actions/{action_id}/ack")
+def ack_action(action_id: str, body: AckRequest):
+    decided_ts_ms = int(time.time() * 1000)
+    payload = {
+        "action_id": action_id,
+        "decision": body.decision.upper(),
+        "reason": body.reason,
+        "decided_ts_ms": decided_ts_ms,
+    }
+    prod = get_ack_producer()
+    if prod is not None:
+        prod.produce(TOPIC_ACK, key=action_id.encode(), value=json.dumps(payload).encode())
+        prod.flush(3)
+    state.record_input_topic(TOPIC_ACK)
+    return {"ok": True, **payload, "topic": TOPIC_ACK}
 
 
 @app.websocket("/ws/stream")
