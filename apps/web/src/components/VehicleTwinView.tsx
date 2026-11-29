@@ -76,10 +76,10 @@ function RuggedDrainColumns({ breakdown }: { breakdown: VehicleTwin['drain_break
           );
         })}
       </div>
-      <div className="mt-1.5 grid grid-cols-4 gap-1 text-center font-mono text-[8px] font-bold text-ink leading-tight">
+      <div className="mt-1.5 grid grid-cols-4 gap-1 text-center font-mono text-[7.5px] font-bold text-ink leading-tight">
         {cols.map((c) => (
           <div key={c.key} className="min-w-0">
-            <div className="truncate">{c.label}</div>
+            <div className="whitespace-normal break-words">{c.label}</div>
             <div className="text-[9px] tabular-nums mt-0.5">{c.val.toFixed(0)}</div>
           </div>
         ))}
@@ -201,8 +201,9 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
     [actions, selectedVehicleId],
   );
 
+  const latestStatus = latestAction?.status ?? 'PROPOSED';
   const hasLiveIntervention =
-    Boolean(latestAction && (latestAction.status === 'PROPOSED' || latestAction.status === 'APPROVED')) ||
+    Boolean(latestAction && (latestStatus === 'PROPOSED' || latestStatus === 'APPROVED')) ||
     Boolean(twin?.is_charging);
 
   const vidHistory = historyByVid[selectedVehicleId] ?? {
@@ -491,7 +492,7 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
             {latestAction && (
               <Window
                 title={`ACTIVE_INTERVENTION // ${latestAction.action_id}`}
-                headerTone={latestAction.status === 'PROPOSED' || latestAction.status === 'APPROVED' ? 'chartreuse' : 'ink'}
+                headerTone={latestStatus === 'PROPOSED' || latestStatus === 'APPROVED' ? 'chartreuse' : 'ink'}
                 badge={
                   <Sticker tone="ink" tilt={0} className="text-[9px]">
                     {latestAction.status ?? 'PROPOSED'}
