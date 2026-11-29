@@ -102,16 +102,24 @@ function BayGantt({ hub }: { hub: ChargerTruth }) {
   );
 }
 
-function HubPlate({ hub }: { hub: ChargerTruth }) {
+const HUB_HEADER_ACCENTS = ['bg-blush', 'bg-mint', 'bg-sky', 'bg-amber', 'bg-chartreuse'];
+
+function HubPlate({ hub, idx }: { hub: ChargerTruth; idx: number }) {
   const isGhost = hub.verified_status === 'GHOST';
+  const isDerated = hub.verified_status === 'DERATED' || hub.verified_status === 'SUSPECT';
   const occupancyPct = hub.bays_total > 0 ? (hub.bays_occupied / hub.bays_total) * 100 : 0;
+  const headerBg = isGhost
+    ? 'bg-terracotta'
+    : isDerated
+      ? 'bg-amber'
+      : HUB_HEADER_ACCENTS[idx % HUB_HEADER_ACCENTS.length];
 
   return (
     <section className="ion-rugged text-ink bg-paper overflow-hidden flex flex-col justify-between">
-      {/* Neutral paper header — only VERIFIED / GHOST / DERATED sticker uses semantic color */}
-      <div className="flex items-start justify-between gap-2 border-b-2 border-ink bg-stone px-4 py-2.5">
+      {/* Colored Header Band */}
+      <div className={`flex items-start justify-between gap-2 border-b-2 border-ink px-4 py-2.5 ${headerBg}`}>
         <div className="min-w-0">
-          <span className="font-mono text-[9px] font-bold uppercase tracking-widest text-muted">
+          <span className="font-mono text-[9px] font-bold uppercase tracking-widest text-ink/80">
             HUB // {hub.charger_id}
           </span>
           <h3 className={`font-wide text-[14px] leading-snug mt-0.5 truncate ${isGhost ? 'line-through' : ''}`}>
@@ -234,15 +242,15 @@ export function ChargeWavesView({ city, chargers }: Props) {
 
       <JargonLegend />
 
-      {/* Hub Spec Plates Grid (Neutral paper headers) */}
+      {/* Hub Spec Plates Grid (accent-colored header bands) */}
       {sorted.length === 0 ? (
         <div className="flex flex-1 items-center justify-center">
-          <p className="font-mono text-sm text-paper/75">:: awaiting charger truth telemetry…</p>
+          <p className="font-mono text-sm text-ink/60">:: awaiting charger truth telemetry…</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {sorted.map((hub) => (
-            <HubPlate key={hub.charger_id} hub={hub} />
+          {sorted.map((hub, idx) => (
+            <HubPlate key={hub.charger_id} hub={hub} idx={idx} />
           ))}
         </div>
       )}
