@@ -163,7 +163,11 @@ class FleetSimulator:
         self.events_published += 1
         if self.dry_run or self.producer is None:
             return
-        self.producer.produce(topic, key=key.encode(), value=json.dumps(payload).encode())
+        try:
+            self.producer.produce(topic, key=key.encode(), value=json.dumps(payload).encode())
+        except BufferError:
+            # Queue full (broker down) — poll to drain delivery reports then drop this message
+            self.producer.poll(0)
 
     def step_once(self) -> dict[str, int]:
         now = time.time()
@@ -719,7 +723,10 @@ async def lifespan(_: FastAPI):
     async def loop():
         while not stop:
             t0 = time.perf_counter()
-            sim.step_once()
+            try:
+                sim.step_once()
+            except Exception as exc:
+                print(f"[sim-step-err] {exc}", flush=True)
             await asyncio.sleep(max(0.01, (1.0 / max(sim.hz, 0.5)) - (time.perf_counter() - t0)))
 
     task = asyncio.create_task(loop())
