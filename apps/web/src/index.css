@@ -2,9 +2,11 @@
 @import "maplibre-gl/dist/maplibre-gl.css";
 
 @theme {
+  --color-night: #101211;
+  --color-night-edge: #2B2E2A;
   --color-paper: #F5F4EF;
   --color-stone: #EAE9E2;
-  --color-plinth: #ECECE6;
+  --color-plinth: #101211;
   --color-ink: #181A18;
   --color-muted: #4D504B;
   --color-chartreuse: #DCF376;
@@ -12,10 +14,11 @@
   --color-periwinkle: #8D84F2;
   --color-sage: #6E9E75;
   --color-amber: #F2B544;
-  --color-sage-ink: #2C5E36;
-  --color-terracotta-ink: #A9381E;
+  --color-sage-ink: #234E2B;
+  --color-terracotta-ink: #9A2F16;
 
-  --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Archivo Black", "Archivo", sans-serif;
+  --font-sans: "Archivo", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
@@ -25,14 +28,14 @@
   #root {
     height: 100%;
     margin: 0;
-    background-color: #ECECE6;
+    background-color: #101211;
     color: #181A18;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
 
-  :where(a, button, input):focus-visible {
-    outline: 2px solid #181A18;
+  :where(a, button, input, select):focus-visible {
+    outline: 2px solid #DCF376;
     outline-offset: 2px;
   }
 }
@@ -41,24 +44,59 @@
   font-variant-numeric: tabular-nums;
 }
 
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+/* 2.5% subtle paper grain via SVG fractalNoise data-URI */
+.ion-grain {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.032'/%3E%3C/svg%3E");
+}
+
 .ion-paper {
   background-color: #F5F4EF;
-  border-radius: 18px;
-  border: 1px solid rgba(24, 26, 24, 0.08);
-  box-shadow: 0 12px 32px -12px rgba(24, 26, 24, 0.14);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+  color: #181A18;
+  border-radius: 16px;
+  border: 2px solid #181A18;
+  box-shadow: 4px 4px 0 #2B2E2A;
+}
+
+.ion-paper-ink {
+  background-color: #F5F4EF;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+  color: #181A18;
+  border-radius: 16px;
+  border: 2px solid #181A18;
+  box-shadow: 4px 4px 0 #181A18;
 }
 
 .ion-stone {
   background-color: #EAE9E2;
-  border-radius: 14px;
+  color: #181A18;
+  border-radius: 12px;
+  border: 2px solid #181A18;
 }
 
-.ion-glass {
-  background-color: rgba(248, 248, 245, 0.76);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(24, 26, 24, 0.08);
-  box-shadow: 0 10px 28px -12px rgba(24, 26, 24, 0.14);
+.ion-hatch-taper {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(242, 181, 68, 0.25),
+    rgba(242, 181, 68, 0.25) 6px,
+    rgba(24, 26, 24, 0.08) 6px,
+    rgba(24, 26, 24, 0.08) 12px
+  );
+}
+
+.ion-hatch-ghost {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(228, 106, 77, 0.28),
+    rgba(228, 106, 77, 0.28) 6px,
+    rgba(24, 26, 24, 0.12) 6px,
+    rgba(24, 26, 24, 0.12) 12px
+  );
 }
 
 .visually-hidden:where(:not(:focus-within, :active)) {
@@ -74,6 +112,12 @@
 }
 
 .maplibregl-ctrl-attrib {
-  opacity: 0.45;
-  font-size: 10px;
+  background-color: rgba(245, 244, 239, 0.85) !important;
+  color: #181A18 !important;
+  border-radius: 6px !important;
+  font-size: 10px !important;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: #181A18 !important;
 }

@@ -27,7 +27,7 @@ export function App() {
   }, [view]);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-plinth text-ink">
+    <div className="relative h-screen w-screen overflow-hidden bg-night text-ink">
       <NavShell
         city={city}
         onCityChange={setCity}
@@ -54,7 +54,7 @@ export function App() {
         />
       )}
       {view !== 'map' && (
-        <div className="h-full w-full pl-[76px] pt-[64px]">
+        <div className="h-full w-full bg-night pl-[76px] pt-[68px] pr-3 pb-3">
           {view === 'waves' && (
             <ChargeWavesView city={city} chargers={stream.chargers} />
           )}

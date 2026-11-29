@@ -1,22 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import { MapboxOverlay } from '@deck.gl/mapbox';
-import { ArcLayer, PathLayer, ScatterplotLayer } from '@deck.gl/layers';
+import { PathLayer, ScatterplotLayer } from '@deck.gl/layers';
 import { H3HexagonLayer } from '@deck.gl/geo-layers';
 import { cellToLatLng } from 'h3-js';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertTriangle, ArrowUpRight, Minus, Plus, Search, ShieldAlert, X, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Minus, Plus, Search, ShieldAlert, Zap } from 'lucide-react';
 import type { ChargerTruth, CityId, DispatchAction, HazardGeofence, VehicleTwin } from '../types';
+import { Barcode, Button, Chip, Sticker, Tile, Window } from './ui';
 
 const SIM_BASE = import.meta.env.VITE_SIM_URL || 'http://localhost:8001';
-const MAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
 const CITY_CAMERA: Record<
   CityId,
   { center: [number, number]; bounds: [[number, number], [number, number]]; zoom: number; label: string }
 > = {
   bengaluru: {
-    center: [77.676, 12.960],
+    center: [77.676, 12.96],
     bounds: [
       [77.601, 12.911],
       [77.751, 13.009],
@@ -68,6 +69,31 @@ function formatTtl(expiresMs: number): string {
   return `TTL ${m}:${s}`;
 }
 
+/** Build curved arc points between two [lon, lat] coords, optionally segmented into dashes. */
+function buildCurvePaths(
+  src: [number, number],
+  dst: [number, number],
+  dashed: boolean,
+): [number, number][][] {
+  const steps = 24;
+  const dx = dst[0] - src[0];
+  const dy = dst[1] - src[1];
+  const lift = Math.min(0.014, Math.hypot(dx, dy) * 0.22);
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const x = src[0] + dx * t;
+    const y = src[1] + dy * t + Math.sin(t * Math.PI) * lift;
+    pts.push([x, y]);
+  }
+  if (!dashed) return [pts];
+  const segs: [number, number][][] = [];
+  for (let i = 0; i < pts.length - 1; i += 2) {
+    segs.push([pts[i], pts[i + 1]]);
+  }
+  return segs;
+}
+
 export function LiveMapView({
   city,
   twins,
@@ -93,7 +119,6 @@ export function LiveMapView({
   const [chaosOpen, setChaosOpen] = useState(false);
   const [chaosBusy, setChaosBusy] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
-  const [dismissedActionId, setDismissedActionId] = useState<string | null>(null);
 
   const twinList = useMemo(() => Object.values(twins), [twins]);
   const hazardList = useMemo(
@@ -101,7 +126,6 @@ export function LiveMapView({
     [hazards],
   );
   const chargerList = useMemo(() => Object.values(chargers), [chargers]);
-  const latestAction = actions[0] && actions[0].action_id !== dismissedActionId ? actions[0] : null;
 
   // Track latest vehicle positions for smooth 60fps rAF interpolation + short motion trails
   useEffect(() => {
@@ -149,14 +173,14 @@ export function LiveMapView({
   const fitCityCorridor = (map: maplibregl.Map, targetCity: CityId, duration = 900) => {
     const cam = CITY_CAMERA[targetCity];
     map.fitBounds(cam.bounds, {
-      padding: { top: 88, bottom: 108, left: 376, right: 64 },
+      padding: { top: 88, bottom: 108, left: 376, right: 380 },
       pitch: 42,
       bearing: -10,
       duration,
     });
   };
 
-  // Initialize MapLibre + deck.gl overlay once
+  // Initialize CARTO Dark Matter MapLibre + deck.gl overlay once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const cam = CITY_CAMERA[city];
@@ -172,28 +196,49 @@ export function LiveMapView({
     });
 
     map.on('style.load', () => {
-      try {
-        map.setSky({
-          'sky-color': '#DCE5E9',
-          'horizon-color': '#F2F1EC',
-          'fog-color': '#ECECE6',
-          'fog-ground-blend': 0.72,
-          'horizon-fog-blend': 0.5,
-        });
-      } catch {
-        /* ignore if style sky unsupported */
-      }
       const style = map.getStyle();
       for (const layer of style?.layers || []) {
-        if (layer.type === 'fill-extrusion') {
-          map.setPaintProperty(layer.id, 'fill-extrusion-color', '#E5E2D8');
-          map.setPaintProperty(layer.id, 'fill-extrusion-opacity', 0.88);
-        } else if (layer.id.includes('park') || layer.id.includes('grass')) {
-          if (layer.type === 'fill') map.setPaintProperty(layer.id, 'fill-color', '#DCE4D6');
-        } else if (layer.id.includes('water') && layer.type === 'fill') {
-          map.setPaintProperty(layer.id, 'fill-color', '#CBDCE2');
-        } else if (layer.id.includes('background') && layer.type === 'background') {
-          map.setPaintProperty(layer.id, 'background-color', '#F1EFE9');
+        const lid = layer.id.toLowerCase();
+        // Hide POI labels and minor place labels; keep major roads & attribution
+        if (
+          lid.includes('poi') ||
+          lid.includes('place_suburb') ||
+          lid.includes('place_neighbourhood') ||
+          lid.includes('place_village') ||
+          lid.includes('place_hamlet') ||
+          lid.includes('place_other') ||
+          lid.includes('airport') ||
+          lid.includes('water_name')
+        ) {
+          map.setLayoutProperty(layer.id, 'visibility', 'none');
+          continue;
+        }
+        if (layer.type === 'background') {
+          map.setPaintProperty(layer.id, 'background-color', '#101211');
+        } else if (lid.includes('water') && layer.type === 'fill') {
+          map.setPaintProperty(layer.id, 'fill-color', '#161A19');
+        } else if (lid.includes('building') && layer.type === 'fill') {
+          map.setPaintProperty(layer.id, 'fill-color', '#181B19');
+        }
+      }
+      // Subtle 3D building extrusion on CARTO vector source if present
+      if (style?.sources?.carto && !map.getLayer('ion-buildings-3d')) {
+        try {
+          map.addLayer({
+            id: 'ion-buildings-3d',
+            source: 'carto',
+            'source-layer': 'building',
+            type: 'fill-extrusion',
+            minzoom: 12,
+            paint: {
+              'fill-extrusion-color': '#1D211F',
+              'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
+              'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+              'fill-extrusion-opacity': 0.72,
+            },
+          });
+        } catch {
+          /* ignore if building source-layer differs */
         }
       }
       fitCityCorridor(map, city, 0);
@@ -219,10 +264,10 @@ export function LiveMapView({
     const map = mapRef.current;
     if (!map) return;
     trailsRef.current = {};
-    fitCityCorridor(map, city, 1000);
+    fitCityCorridor(map, city, 950);
   }, [city]);
 
-  // 60fps deck.gl render loop (vans + H3 hazards + dispatch arcs)
+  // 60fps deck.gl render loop (vans + trails + H3 hazards + proposed/approved arcs)
   useEffect(() => {
     let rafId = 0;
     const renderFrame = () => {
@@ -239,20 +284,31 @@ export function LiveMapView({
           })
           .filter((v) => !q || v.vehicle_id.toLowerCase().includes(q));
 
-        const partnerIds = new Set(actions.slice(0, 3).map((a) => a.partner_vehicle_id).filter(Boolean));
-        const arcData: { src: [number, number]; dst: [number, number]; kind: 'handoff' | 'charge' }[] = [];
+        const partnerIds = new Set(actions.slice(0, 5).map((a) => a.partner_vehicle_id).filter(Boolean));
+
+        const proposedSegments: { path: [number, number][] }[] = [];
+        const approvedPaths: { path: [number, number][] }[] = [];
         if (layers.handoffs) {
-          for (const act of actions.slice(0, 3)) {
-            if (Date.now() - act.created_ts_ms > 45_000) continue;
+          for (const act of actions.slice(0, 5)) {
+            if (Date.now() - act.created_ts_ms > 120_000) continue;
             const pv = twins[act.primary_vehicle_id];
             if (!pv) continue;
+            const isApproved = false; // Phase C wires APPROVED lifecycle
+            const pairs: [[number, number], [number, number]][] = [];
             if (act.partner_vehicle_id && twins[act.partner_vehicle_id]) {
               const partner = twins[act.partner_vehicle_id];
-              arcData.push({ src: [pv.lon, pv.lat], dst: [partner.lon, partner.lat], kind: 'handoff' });
+              pairs.push([[pv.lon, pv.lat], [partner.lon, partner.lat]]);
             }
             if (act.target_charger_id && chargers[act.target_charger_id]) {
               const ch = chargers[act.target_charger_id];
-              arcData.push({ src: [pv.lon, pv.lat], dst: [ch.lon, ch.lat], kind: 'charge' });
+              pairs.push([[pv.lon, pv.lat], [ch.lon, ch.lat]]);
+            }
+            for (const [s, d] of pairs) {
+              const curves = buildCurvePaths(s, d, !isApproved);
+              for (const c of curves) {
+                if (isApproved) approvedPaths.push({ path: c });
+                else proposedSegments.push({ path: c });
+              }
             }
           }
         }
@@ -275,64 +331,74 @@ export function LiveMapView({
               filled: true,
               extruded: true,
               getHexagon: (d) => d.h3_index,
-              getFillColor: (d) => (d.status === 'CLEARING' ? [228, 106, 77, 65] : [228, 106, 77, 130]),
-              getLineColor: [228, 106, 77, 230],
+              getFillColor: (d) => (d.status === 'CLEARING' ? [228, 106, 77, 90] : [228, 106, 77, 165]),
+              getLineColor: [24, 26, 24, 255],
               getElevation: (d) => (d.status === 'CLEARING' ? 75 : 165),
-              lineWidthMinPixels: 1.5,
+              lineWidthMinPixels: 2,
             }),
           new PathLayer({
             id: 'ion-van-trails',
             data: trailData,
             getPath: (d: { path: [number, number][] }) => d.path,
             getColor: (d: { status: VehicleTwin['status'] }) =>
-              d.status === 'DEFICIT_RISK' ? [228, 106, 77, 165] : [24, 26, 24, 110],
+              d.status === 'DEFICIT_RISK' ? [228, 106, 77, 180] : [245, 244, 239, 110],
             getWidth: 3,
             widthMinPixels: 2.5,
             capRounded: true,
             jointRounded: true,
           }),
           layers.handoffs &&
-            new ArcLayer({
-              id: 'ion-dispatch-arcs',
-              data: arcData,
-              getSourcePosition: (d) => d.src,
-              getTargetPosition: (d) => d.dst,
-              getSourceColor: (d) => (d.kind === 'handoff' ? [141, 132, 242, 240] : [255, 255, 255, 240]),
-              getTargetColor: (d) => (d.kind === 'handoff' ? [220, 243, 118, 240] : [110, 158, 117, 240]),
-              getWidth: 3.2,
-              greatCircle: false,
+            new PathLayer({
+              id: 'ion-arcs-proposed',
+              data: proposedSegments,
+              getPath: (d: { path: [number, number][] }) => d.path,
+              getColor: [141, 132, 242, 215],
+              getWidth: 3,
+              widthMinPixels: 2.5,
+              capRounded: true,
             }),
+          layers.handoffs &&
+            new PathLayer({
+              id: 'ion-arcs-approved',
+              data: approvedPaths,
+              getPath: (d: { path: [number, number][] }) => d.path,
+              getColor: [220, 243, 118, 255],
+              getWidth: 4,
+              widthMinPixels: 3.5,
+              capRounded: true,
+            }),
+          // Status-colored outer ring
           new ScatterplotLayer<VehicleTwin>({
-            id: 'ion-vans-halo',
+            id: 'ion-vans-ring',
             data: vansData,
             radiusUnits: 'meters',
             radiusMinPixels: 11,
+            stroked: true,
+            filled: true,
+            lineWidthMinPixels: 2,
             getPosition: (d) => [d.lon, d.lat],
-            getRadius: (d) => (d.status === 'DEFICIT_RISK' && layers.deficits ? 130 : 80),
+            getRadius: 78,
+            getLineColor: [24, 26, 24, 255],
             getFillColor: (d) => {
-              if (d.status === 'DEFICIT_RISK' && layers.deficits) return [228, 106, 77, 90];
-              if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 95];
-              if (d.is_charging) return [110, 158, 117, 95];
-              return [24, 26, 24, 55];
+              if (d.status === 'DEFICIT_RISK' && layers.deficits) return [228, 106, 77, 255];
+              if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 255];
+              if (d.is_charging) return [220, 243, 118, 255];
+              return [110, 158, 117, 255];
             },
           }),
+          // Paper dot core with ink outline (>= 14px total marker)
           new ScatterplotLayer<VehicleTwin>({
             id: 'ion-vans-core',
             data: vansData,
             pickable: true,
             radiusUnits: 'meters',
-            radiusMinPixels: 8,
+            radiusMinPixels: 7,
             stroked: true,
-            lineWidthMinPixels: 2.5,
+            lineWidthMinPixels: 2,
             getPosition: (d) => [d.lon, d.lat],
-            getRadius: 55,
+            getRadius: 48,
             getLineColor: [24, 26, 24, 255],
-            getFillColor: (d) => {
-              if (d.status === 'DEFICIT_RISK' && layers.deficits) return [228, 106, 77, 255];
-              if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 255];
-              if (d.is_charging) return [110, 158, 117, 255];
-              return [245, 244, 239, 255];
-            },
+            getFillColor: [245, 244, 239, 255],
             onClick: (info) => {
               if (info.object) onSelectVehicle(info.object.vehicle_id);
             },
@@ -347,7 +413,7 @@ export function LiveMapView({
     return () => cancelAnimationFrame(rafId);
   }, [actions, chargers, hazardList, layers, onSelectVehicle, search, twins]);
 
-  // Crisp HTML MapLibre stem-pin markers for chargers & H3 hazard TTL pills
+  // Square paper-label badge caps for chargers & H3 hazard TTL markers
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -360,12 +426,12 @@ export function LiveMapView({
         el.className = 'flex flex-col items-center pointer-events-auto select-none';
         const badgeColor =
           ch.verified_status === 'GHOST'
-            ? 'bg-terracotta text-white'
+            ? 'bg-terracotta text-ink'
             : ch.verified_status === 'DERATED'
-              ? 'bg-amber-400 text-ink'
+              ? 'bg-amber text-ink'
               : ch.verified_status === 'SUSPECT'
-                ? 'bg-periwinkle text-white'
-                : 'bg-sage text-white';
+                ? 'bg-periwinkle text-ink'
+                : 'bg-sage text-ink';
         const label =
           ch.verified_status === 'GHOST'
             ? '✕ GHOST'
@@ -374,9 +440,9 @@ export function LiveMapView({
               : `${Math.round(ch.effective_kw)} kW`;
 
         el.innerHTML = `
-          <div class="px-2.5 py-1 rounded-full text-[10px] font-mono font-medium shadow-md border border-white/80 ${badgeColor}">${label}</div>
-          <div class="w-0.5 h-5 bg-ink/40"></div>
-          <div class="w-2 h-2 rounded-full bg-ink border border-white"></div>
+          <div class="px-2 py-1 rounded-[8px] text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18] ${badgeColor}">${label}</div>
+          <div class="w-0.5 h-4 bg-paper"></div>
+          <div class="w-2.5 h-2.5 rounded-[3px] bg-paper border-2 border-ink"></div>
         `;
         el.title = `${ch.name} (${ch.verified_status})`;
         const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
@@ -392,9 +458,9 @@ export function LiveMapView({
         const el = document.createElement('div');
         el.className = 'flex flex-col items-center pointer-events-none select-none';
         el.innerHTML = `
-          <div class="px-2.5 py-1 rounded-full bg-paper text-ink text-[10px] font-mono font-medium shadow-md border border-black/10">${formatTtl(haz.expires_ts_ms)}</div>
-          <div class="w-0.5 h-8 bg-terracotta"></div>
-          <div class="w-2.5 h-2.5 rounded-full bg-terracotta border-2 border-white"></div>
+          <div class="px-2 py-0.5 rounded-[8px] bg-paper text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${formatTtl(haz.expires_ts_ms)}</div>
+          <div class="w-0.5 h-6 bg-terracotta"></div>
+          <div class="w-2.5 h-2.5 rounded-[3px] bg-terracotta border-2 border-ink"></div>
         `;
         const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
           .setLngLat([lon, lat])
@@ -410,13 +476,13 @@ export function LiveMapView({
     if (!q || !mapRef.current) return;
     const hitVan = twinList.find((v) => v.vehicle_id.toLowerCase().includes(q));
     if (hitVan) {
-      mapRef.current.flyTo({ center: [hitVan.lon, hitVan.lat], zoom: 14.5, duration: 900 });
+      mapRef.current.flyTo({ center: [hitVan.lon, hitVan.lat], zoom: 14.5, duration: 750 });
       return;
     }
     const hitHaz = hazardList.find((h) => h.h3_index.toLowerCase().includes(q));
     if (hitHaz) {
       const [lat, lon] = cellToLatLng(hitHaz.h3_index);
-      mapRef.current.flyTo({ center: [lon, lat], zoom: 14.8, duration: 900 });
+      mapRef.current.flyTo({ center: [lon, lat], zoom: 14.8, duration: 750 });
     }
   };
 
@@ -427,7 +493,7 @@ export function LiveMapView({
       const data = await res.json();
       setStatusMsg(`${label} injected into Condense (${city})`);
       if (data.lat && data.lon && mapRef.current) {
-        mapRef.current.flyTo({ center: [data.lon, data.lat], zoom: 13.2, duration: 900 });
+        mapRef.current.flyTo({ center: [data.lon, data.lat], zoom: 13.2, duration: 750 });
       }
     } catch {
       setStatusMsg(`Simulator unreachable at ${SIM_BASE}`);
@@ -437,19 +503,24 @@ export function LiveMapView({
   };
 
   const deficitCount = twinList.filter((v) => v.status === 'DEFICIT_RISK').length;
+  const visibleActions = actions.slice(0, 4);
 
   return (
-    <main className="relative h-full w-full overflow-hidden">
-      {/* Full-bleed Daylight 3D Map */}
+    <main className="relative h-full w-full overflow-hidden bg-night">
+      {/* Night City MapLibre Canvas */}
       <div ref={containerRef} className="h-full w-full" aria-label="Live fleet 3D map" />
 
-      {/* Top-Right Map Zoom + Fit Controls (clear of top nav bar) */}
-      <div className="ion-glass fixed right-5 top-[72px] z-20 flex items-center gap-0.5 rounded-full p-1">
+      {/* Top-Right Map Zoom + Fit Controls */}
+      <Tile
+        tone="paper"
+        shadowOn="night"
+        className="fixed right-4 top-[72px] z-20 flex items-center gap-0.5 rounded-[12px] p-1"
+      >
         <button
           type="button"
           aria-label="Zoom out"
           onClick={() => mapRef.current?.zoomOut()}
-          className="flex min-h-[30px] min-w-[30px] items-center justify-center rounded-full text-ink hover:bg-black/5 cursor-pointer"
+          className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
         >
           <Minus className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -457,7 +528,7 @@ export function LiveMapView({
           type="button"
           aria-label="Zoom in"
           onClick={() => mapRef.current?.zoomIn()}
-          className="flex min-h-[30px] min-w-[30px] items-center justify-center rounded-full text-ink hover:bg-black/5 cursor-pointer"
+          className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -465,199 +536,230 @@ export function LiveMapView({
           type="button"
           aria-label="Fit corridor bounds"
           title="Fit all 18 vans in corridor"
-          onClick={() => mapRef.current && fitCityCorridor(mapRef.current, city, 700)}
-          className="flex min-h-[30px] min-w-[30px] items-center justify-center rounded-full text-ink hover:bg-black/5 cursor-pointer"
+          onClick={() => mapRef.current && fitCityCorridor(mapRef.current, city, 650)}
+          className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
         >
           <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
             <path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3" />
           </svg>
         </button>
-      </div>
+      </Tile>
 
-      {/* Left Airy Editorial Stack (reserves gutter for left nav rail) */}
+      {/* Left Paper Label Stack */}
       <section
         aria-label="Fleet pulse overview"
         className="pointer-events-none fixed left-[84px] top-[72px] z-20 flex w-[276px] flex-col gap-3"
       >
-        {/* Header + Search Card */}
-        <div className="pointer-events-auto ion-paper p-5">
-          <h1 className="text-[28px] font-normal leading-tight tracking-[-0.02em] text-ink">
-            Fleet Pulse
-          </h1>
-          <p className="mt-0.5 text-[15px] font-normal text-muted">{CITY_CAMERA[city].label}</p>
+        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h1 className="font-display text-[26px] leading-none text-ink uppercase">
+                Fleet Pulse
+              </h1>
+              <p className="mt-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+                :: {CITY_CAMERA[city].label}
+              </p>
+            </div>
+            <Sticker tone="chartreuse" tilt={3}>
+              LIVE
+            </Sticker>
+          </div>
 
-          <form onSubmit={handleSearchSubmit} className="mt-4">
+          <form onSubmit={handleSearchSubmit} className="mt-3.5">
             <label htmlFor="ion-map-search" className="visually-hidden">
               Search vehicle ID or H3 hex
             </label>
-            <div className="ion-stone flex items-center gap-2 px-3 py-2">
-              <Search className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+            <div className="ion-stone flex items-center gap-2 px-2.5 py-1.5">
+              <Search className="h-3.5 w-3.5 text-ink" aria-hidden="true" />
               <input
                 id="ion-map-search"
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="SEARCH VAN OR HEX"
-                className="w-full bg-transparent font-mono text-[11px] uppercase tracking-wider text-ink placeholder:text-muted/80 focus:outline-none"
+                className="w-full bg-transparent font-mono text-[11px] font-semibold uppercase tracking-wider text-ink placeholder:text-muted focus:outline-none"
               />
             </div>
           </form>
-        </div>
+        </Tile>
 
-        {/* Active Layers Card */}
-        <div className="pointer-events-auto ion-paper p-4">
-          <p className="font-mono text-[10px] font-medium tracking-[0.12em] text-muted uppercase">
+        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3.5">
+          <p className="font-mono text-[10px] font-bold tracking-[0.12em] text-muted uppercase">
             :: ACTIVE LAYERS
           </p>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
+          <div className="mt-2 flex flex-wrap gap-1.5">
             {(
               [
-                { key: 'hazards', label: 'HAZARDS', cls: 'bg-terracotta/20 text-ink border-terracotta/40' },
-                { key: 'deficits', label: 'DEFICITS', cls: 'bg-chartreuse/70 text-ink border-ink/15' },
-                { key: 'chargers', label: 'CHARGERS', cls: 'bg-sage/25 text-ink border-sage/40' },
-                { key: 'handoffs', label: 'HANDOFFS', cls: 'bg-periwinkle/25 text-ink border-periwinkle/40' },
+                { key: 'hazards', label: 'HAZARDS', tone: 'terracotta' },
+                { key: 'deficits', label: 'DEFICITS', tone: 'chartreuse' },
+                { key: 'chargers', label: 'CHARGERS', tone: 'sage' },
+                { key: 'handoffs', label: 'HANDOFFS', tone: 'periwinkle' },
               ] as const
-            ).map((chip) => {
-              const on = layers[chip.key];
-              return (
-                <button
-                  key={chip.key}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setLayers((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))}
-                  className={`min-h-[28px] rounded-full border px-2.5 font-mono text-[10px] font-medium tracking-wider transition-all cursor-pointer ${
-                    on ? chip.cls : 'border-black/10 bg-stone text-muted opacity-65'
-                  }`}
-                >
-                  {chip.label}
-                </button>
-              );
-            })}
+            ).map((chip) => (
+              <Chip
+                key={chip.key}
+                interactive
+                tone={chip.tone}
+                active={layers[chip.key]}
+                onClick={() => setLayers((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))}
+              >
+                {chip.label}
+              </Chip>
+            ))}
           </div>
-        </div>
+        </Tile>
 
-        {/* 2 Quiet Stone KPI Tiles */}
         <div className="pointer-events-auto grid grid-cols-2 gap-2.5">
-          <div className="ion-paper p-3.5">
-            <span className="font-mono text-[10px] tracking-[0.1em] text-muted uppercase">
-              ACTIVE VANS
+          <Tile tone="paper" shadowOn="night" className="p-3.5">
+            <span className="font-mono text-[10px] font-bold tracking-[0.1em] text-muted uppercase">
+              :: ACTIVE VANS
             </span>
-            <p className="mt-1 text-2xl font-normal text-ink tabular-nums">
+            <p className="mt-1 font-display text-[28px] leading-none text-ink tabular-nums">
               {twinList.length || 18}
             </p>
-            <span className="font-mono text-[10px] text-muted tabular-nums">
+            <span className="mt-1 inline-block font-mono text-[10px] font-semibold text-muted tabular-nums">
               {deficitCount} deficit risk
             </span>
-          </div>
-          <div className="ion-paper p-3.5">
-            <span className="font-mono text-[10px] tracking-[0.1em] text-muted uppercase">
-              LIVE HAZARDS
+          </Tile>
+          <Tile tone="paper" shadowOn="night" className="p-3.5">
+            <span className="font-mono text-[10px] font-bold tracking-[0.1em] text-muted uppercase">
+              :: LIVE HAZARDS
             </span>
             <p
-              className={`mt-1 text-2xl font-normal tabular-nums ${
-                hazardList.length > 0 ? 'text-terracotta' : 'text-ink'
+              className={`mt-1 font-display text-[28px] leading-none tabular-nums ${
+                hazardList.length > 0 ? 'text-terracotta-ink' : 'text-ink'
               }`}
             >
               {hazardList.length}
             </p>
-            <span className="font-mono text-[10px] text-muted">H3 res-9</span>
-          </div>
+            <span className="mt-1 inline-block font-mono text-[10px] font-semibold text-muted">
+              H3 res-9
+            </span>
+          </Tile>
         </div>
       </section>
 
-      {/* Bottom-Center Chaos Bench Trigger + Tray */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-20 flex flex-col items-center gap-2.5">
+      {/* Bottom-Center Chaos Bench Trigger + Paper Tray (stays clear of right DISPATCH_QUEUE) */}
+      <div className="pointer-events-none fixed left-[84px] right-[372px] bottom-4 z-20 flex flex-col items-center gap-2.5">
         <AnimatePresence>
           {chaosOpen && (
             <motion.div
-              initial={{ opacity: 0, y: 12, scale: 0.97 }}
+              initial={{ opacity: 0, y: 10, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.97 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-              className="pointer-events-auto ion-glass flex flex-wrap items-center justify-center gap-1.5 rounded-2xl p-2"
+              exit={{ opacity: 0, y: 8, scale: 0.98 }}
+              transition={{ duration: 0.15 }}
+              className="pointer-events-auto max-w-full"
               role="region"
               aria-label="Chaos bench fault injectors"
             >
-              {CHAOS_BUTTONS.map((btn) => (
-                <button
-                  key={btn.id}
-                  type="button"
-                  disabled={chaosBusy !== null}
-                  onClick={() => triggerChaos(btn.id, btn.label)}
-                  title={btn.hint}
-                  className="flex max-w-[195px] flex-col items-start gap-0.5 rounded-xl bg-paper px-3 py-2 text-left text-ink border border-black/15 hover:bg-chartreuse transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-1.5 text-xs font-semibold">
-                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-terracotta-ink" aria-hidden="true" />
-                    <span>{chaosBusy === btn.id ? 'Injecting…' : btn.label}</span>
-                  </span>
-                  <span className="text-[11px] leading-tight text-muted">{btn.hint}</span>
-                </button>
-              ))}
+              <Tile
+                tone="paper"
+                shadowOn="night"
+                className="flex flex-wrap items-stretch justify-center gap-2 p-2.5"
+              >
+                {CHAOS_BUTTONS.map((btn) => (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    disabled={chaosBusy !== null}
+                    onClick={() => triggerChaos(btn.id, btn.label)}
+                    title={btn.hint}
+                    className="flex w-[168px] flex-col items-start gap-0.5 rounded-[10px] border-2 border-ink bg-stone px-2.5 py-2 text-left text-ink shadow-[2px_2px_0_#181A18] hover:bg-chartreuse active:translate-x-[1px] active:translate-y-[1px] transition-all duration-150 cursor-pointer disabled:opacity-50"
+                  >
+                    <span className="flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase">
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-terracotta-ink" aria-hidden="true" />
+                      <span>{chaosBusy === btn.id ? 'INJECTING…' : btn.label}</span>
+                    </span>
+                    <span className="text-[11px] leading-tight text-muted">{btn.hint}</span>
+                  </button>
+                ))}
+              </Tile>
             </motion.div>
           )}
         </AnimatePresence>
 
-        <button
-          type="button"
+        <Button
+          variant="primary"
+          shadowOn="night"
           aria-expanded={chaosOpen}
           onClick={() => setChaosOpen((o) => !o)}
-          className="pointer-events-auto flex min-h-[38px] items-center gap-2 rounded-full bg-ink px-4 py-2 font-mono text-[11px] font-medium tracking-[0.1em] text-paper shadow-lg hover:bg-black cursor-pointer"
+          className="pointer-events-auto"
         >
-          <AlertTriangle className="h-3.5 w-3.5 text-chartreuse" aria-hidden="true" />
+          <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
           <span>SIMULATE FAULT {chaosOpen ? '▾' : '▸'}</span>
-        </button>
+        </Button>
       </div>
 
-      {/* Bottom-Right Chartreuse Spotlight Card (ONLY on live Condense dispatch) */}
-      <AnimatePresence>
-        {latestAction && (
-          <motion.aside
-            key={latestAction.action_id}
-            initial={{ opacity: 0, y: 16, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.96 }}
-            transition={{ type: 'spring', stiffness: 340, damping: 26 }}
-            aria-label="Latest live Condense dispatch"
-            className="fixed bottom-5 right-5 z-20 w-[330px] rounded-[18px] border border-ink/15 bg-chartreuse p-4 text-ink shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10px] font-medium tracking-[0.12em] uppercase">
-                :: LIVE DISPATCH · {latestAction.action_type.replaceAll('_', ' ')}
-              </span>
-              <button
-                type="button"
-                aria-label="Dismiss dispatch card"
-                onClick={() => setDismissedActionId(latestAction.action_id)}
-                className="flex min-h-[24px] min-w-[24px] items-center justify-center rounded-full hover:bg-black/10 cursor-pointer"
+      {/* Right Collapsible System Window: DISPATCH_QUEUE */}
+      <div className="pointer-events-none fixed right-4 bottom-4 z-20 w-[348px] max-h-[calc(100vh-140px)] flex flex-col">
+        <Window
+          title="DISPATCH_QUEUE"
+          headerTone="ink"
+          badge={
+            <span className="rounded-[6px] bg-chartreuse px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink tabular-nums">
+              {visibleActions.length}
+            </span>
+          }
+          className="pointer-events-auto"
+          bodyClassName="p-3 space-y-2.5 max-h-[58vh] overflow-y-auto"
+        >
+          {visibleActions.length === 0 ? (
+            <p className="py-4 text-center font-mono text-[11px] text-muted">
+              :: awaiting Condense dispatch events
+            </p>
+          ) : (
+            visibleActions.map((act) => (
+              <div
+                key={act.action_id}
+                className="rounded-[12px] border-2 border-ink bg-chartreuse p-3 text-ink shadow-[3px_3px_0_#181A18]"
               >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-            <p className="mt-1.5 text-[15px] font-medium leading-snug">{latestAction.summary}</p>
-            <div className="mt-3 flex items-center justify-between">
-              <span className="inline-flex items-center gap-1 rounded-full bg-ink/10 px-2.5 py-1 font-mono text-[10px] font-medium tabular-nums">
-                <Zap className="h-3 w-3" aria-hidden="true" />
-                {latestAction.est_sla_saved_min}m SLA · ₹{latestAction.est_cost_avoided_inr} saved
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const v = twins[latestAction.primary_vehicle_id];
-                  if (v && mapRef.current) {
-                    mapRef.current.flyTo({ center: [v.lon, v.lat], zoom: 14.4, duration: 850 });
-                  }
-                  onSelectVehicle(latestAction.primary_vehicle_id);
-                }}
-                className="inline-flex min-h-[28px] items-center gap-1 rounded-full bg-ink px-3 py-1 font-mono text-[10px] font-medium text-paper hover:bg-black cursor-pointer"
-              >
-                <span>TWIN</span>
-                <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
+                <div className="flex items-center justify-between gap-2">
+                  <Sticker tone="ink" tilt={-2}>
+                    {act.action_type.replaceAll('_', ' ')}
+                  </Sticker>
+                  <span className="font-mono text-[10px] font-bold tabular-nums">
+                    {act.primary_vehicle_id}
+                  </span>
+                </div>
+                <p className="mt-2 text-[13px] font-semibold leading-snug">{act.summary}</p>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {act.causal_chain.map((c, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded-[6px] border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-semibold tabular-nums"
+                    >
+                      {c.stage.slice(0, 6)} {c.latency_ms}ms
+                    </span>
+                  ))}
+                </div>
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <Barcode code={act.action_id} height={16} />
+                  <div className="flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-[6px] border border-ink bg-paper px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums">
+                      <Zap className="h-3 w-3" aria-hidden="true" />
+                      {act.est_sla_saved_min}m · ₹{act.est_cost_avoided_inr}
+                    </span>
+                    <Button
+                      variant="ink"
+                      size="sm"
+                      onClick={() => {
+                        const v = twins[act.primary_vehicle_id];
+                        if (v && mapRef.current) {
+                          mapRef.current.flyTo({ center: [v.lon, v.lat], zoom: 14.4, duration: 750 });
+                        }
+                        onSelectVehicle(act.primary_vehicle_id);
+                      }}
+                    >
+                      <span>TWIN</span>
+                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </Window>
+      </div>
 
       {/* Single polite live-region announcer for Chaos triggers */}
       <p role="status" aria-live="polite" className="visually-hidden">
