@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import type { AgentHealth, AgentTraceEntry, CityId, DlqEvent, DispatchAction, PipelineMetrics } from '../types';
-import { Button, Sticker, Window } from './ui';
+import { Button, CornerArrow, PhaseTrio, ReticleBadge, Sticker, Window } from './ui';
 
 const STAGES = [
-  { id: 'gatekeeper', code: '01', label: 'GATEKEEPER', sub: 'DLQ · 15s watermark', bg: 'bg-paper', topicOut: 'ion.can.telemetry', eventDriven: false },
-  { id: 'swarm', code: '02', label: 'H3 SWARM', sub: 'res-9 · 3/3 consensus', bg: 'bg-paper', topicOut: 'ion.hazards.geofences', eventDriven: true },
-  { id: 'twin', code: '03', label: 'VEHICLE TWIN', sub: 'physics · manifest', bg: 'bg-paper', topicOut: 'ion.vehicle.twins', eventDriven: false },
-  { id: 'charger', code: '04', label: 'CHARGER TRUTH', sub: 'audit · 60m waves', bg: 'bg-paper', topicOut: 'ion.chargers.truth', eventDriven: true },
-  { id: 'dispatch', code: '05', label: 'DISPATCH JOIN', sub: 'ack lifecycle join', bg: 'bg-paper', topicOut: 'ion.actions.dispatch', eventDriven: true },
+  { id: 'gatekeeper', code: '01', label: 'GATEKEEPER', sub: 'DLQ · 15s watermark', bg: 'bg-plate-sage', topicOut: 'ion.can.telemetry' },
+  { id: 'swarm', code: '02', label: 'H3 SWARM', sub: 'res-9 · 3/3 consensus', bg: 'bg-plate-stone', topicOut: 'ion.hazards.geofences' },
+  { id: 'twin', code: '03', label: 'VEHICLE TWIN', sub: 'physics · manifest', bg: 'bg-amber', topicOut: 'ion.vehicle.twins' },
+  { id: 'charger', code: '04', label: 'CHARGER TRUTH', sub: 'audit · 60m waves', bg: 'bg-plate-stone', topicOut: 'ion.chargers.truth' },
+  { id: 'dispatch', code: '05', label: 'DISPATCH JOIN', sub: 'ack lifecycle join', bg: 'bg-terracotta', topicOut: 'ion.actions.dispatch' },
 ] as const;
 
 type StageId = (typeof STAGES)[number]['id'];
@@ -101,41 +101,37 @@ function StagePlate({
       transition={{ delay: stageIdx * 0.04 }}
       className={`ion-rugged p-3 text-ink flex flex-col justify-between gap-2 min-w-[165px] flex-1 ${stage.bg}`}
     >
-      <div className="flex items-center justify-between gap-1 border-b border-ink/25 pb-1.5">
+      <div className="flex items-center justify-between gap-1 border-b border-ink pb-1.5">
         <span className="font-wide text-[10px] font-bold">
           {stage.code} {stage.label}
         </span>
         <span
           className={`h-2.5 w-2.5 rounded-full border border-ink ${
-            passing ? 'bg-sage animate-pulse' : 'bg-stone'
+            passing ? 'bg-sage animate-pulse' : 'bg-paper/60'
           }`}
           title={passing ? 'Real events passing' : 'Event-driven idle'}
         />
       </div>
 
-      <p className="font-mono text-[10px] font-medium text-muted">{stage.sub}</p>
+      <p className="font-retro text-[13px] text-ink/90">{stage.sub}</p>
 
-      <div className="border border-ink bg-stone rounded-[6px] px-2 py-1.5 flex items-baseline justify-between gap-1">
+      <div className="border border-ink bg-paper/55 rounded-[6px] px-2 py-1.5 flex items-baseline justify-between gap-1">
         {passing ? (
           <span className="font-stencil text-[22px] text-ink tabular-nums">
             {rate.toFixed(0)}
             <span className="text-[11px] font-mono">/s</span>
           </span>
         ) : (
-          <span className="font-mono text-[10px] font-bold text-muted tabular-nums leading-tight">
+          <span className="font-mono text-[10px] font-bold text-ink/80 tabular-nums leading-tight">
             {agoSec !== null ? `idle — ${agoSec}s ago` : 'idle — awaiting event'}
           </span>
         )}
-        <span
-          className={`rounded border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold tabular-nums shrink-0 ${
-            transformMs != null ? 'bg-paper text-ink' : 'bg-paper text-muted'
-          }`}
-        >
+        <span className="rounded border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-bold tabular-nums shrink-0 text-ink">
           {transformMs != null ? `${transformMs.toFixed(2)}ms` : '— ms'}
         </span>
       </div>
 
-      <span className="font-mono text-[8px] font-bold uppercase truncate text-muted">
+      <span className="font-mono text-[8px] font-bold uppercase truncate text-ink/80">
         OUT → {stage.topicOut}
       </span>
     </motion.div>
@@ -203,47 +199,49 @@ export function StreamDagView({
 
   return (
     <div className="flex h-full flex-col overflow-y-auto no-scrollbar gap-3 pr-1 pb-4">
-      {/* Header */}
+      {/* Rugged Split Industrial Header (Stone + Amber) */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 shrink-0">
-        <div className="ion-rugged bg-paper text-ink p-4 lg:col-span-7 flex items-center justify-between gap-4">
+        <div className="ion-rugged bg-plate-stone text-ink p-4 lg:col-span-7 flex items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
-              <p className="font-display text-[22px] text-ink">Under the Hood</p>
-              <span className="rounded-[6px] border border-ink bg-stone px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink">
+              <p className="font-retro text-[26px] text-ink">Under the hood</p>
+              <span className="rounded-[6px] border border-ink bg-paper px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-ink">
                 for judges / engineers
               </span>
             </div>
-            <p className="font-mono text-[10px] text-muted mt-1">
-              5 stateful Condense streaming stages · per-stage TRANSFORM ms vs END-TO-END Kafka + network latency
+            <p className="font-mono text-[10px] text-ink/80 mt-1">
+              5 stateful Condense stages · per-stage TRANSFORM ms vs END-TO-END Kafka + network latency
             </p>
           </div>
           <div className="flex items-baseline gap-2 shrink-0">
-            <span className="font-stencil text-[46px] text-ink tabular-nums">
+            <span className="font-stencil text-[48px] text-ink tabular-nums">
               {metrics.events_per_sec.toFixed(0)}
             </span>
-            <span className="font-stencil text-[22px] text-ink uppercase">EV/S</span>
+            <span className="font-stencil text-[24px] text-terracotta uppercase">EV/S</span>
           </div>
         </div>
 
-        <div className="ion-rugged bg-stone text-ink p-4 lg:col-span-5 flex flex-col justify-between gap-2">
+        <div className="ion-rugged bg-amber text-ink p-4 lg:col-span-5 flex flex-col justify-between gap-2">
           <div className="flex items-start justify-between">
             <div>
-              <span className="font-mono text-[12px] font-bold">KAFKA // 9 OF 9 TOPICS</span>
-              <p className="font-mono text-[10px] font-bold mt-0.5 tabular-nums text-muted">
-                E2E LATENCY: {metrics.e2e_latency_ms} ms (Kafka + network)
+              <span className="font-wide text-[14px]">KAFKA // 9 OF 9 TOPICS</span>
+              <p className="font-retro text-[14px] text-ink/85 mt-0.5 tabular-nums">
+                End-to-end latency {metrics.e2e_latency_ms} ms (Kafka + network)
               </p>
             </div>
-            <Sticker tone={dlqTotal > 0 ? 'terracotta' : 'sage'} tilt={0}>
+            <CornerArrow size={26} />
+          </div>
+          <div className="flex items-center justify-between border-t border-ink pt-2">
+            <Sticker tone={dlqTotal > 0 ? 'terracotta' : 'sage'} tilt={-2}>
               DLQ {dlqTotal}
             </Sticker>
+            <PhaseTrio />
+            <ReticleBadge size={22} />
           </div>
-          <p className="font-mono text-[10px] text-muted border-t border-ink/20 pt-2">
-            All stream logic executes inside Condense (tensors-ion). Event-driven stages show last-event age when quiet.
-          </p>
         </div>
       </div>
 
-      {/* 5 Stage Plates */}
+      {/* 5 Rugged Color-Blocked Stage Plates */}
       <div className="flex flex-wrap xl:flex-nowrap items-stretch gap-2">
         {STAGES.map((stage, i) => (
           <div key={stage.id} className="flex items-center gap-2 flex-1 min-w-[165px]">
@@ -256,7 +254,7 @@ export function StreamDagView({
               stageIdx={i}
             />
             {i < STAGES.length - 1 && (
-              <span className="hidden xl:inline-block shrink-0 font-mono text-xl font-bold text-ink">
+              <span className="hidden xl:inline-block shrink-0 font-mono text-xl font-bold text-paper">
                 →
               </span>
             )}
@@ -270,7 +268,7 @@ export function StreamDagView({
           title="KAFKA_TOPIC_NODES (9/9 BUDGET)"
           headerTone="ink"
           className="lg:col-span-7"
-          bodyClassName="p-4 bg-stone"
+          bodyClassName="p-4 bg-plate-stone"
         >
           {topicNames.map((topic) => {
             const rate = metrics.topic_rates[topic] ?? 0;
@@ -296,10 +294,10 @@ export function StreamDagView({
             </span>
           }
           className="lg:col-span-5"
-          bodyClassName="p-3 space-y-2 max-h-[300px] overflow-y-auto no-scrollbar bg-stone"
+          bodyClassName="p-3 space-y-2 max-h-[300px] overflow-y-auto no-scrollbar bg-plate-stone"
         >
           {visibleDlq.length === 0 ? (
-            <p className="font-mono text-[11px] text-muted text-center py-6">
+            <p className="font-mono text-[11px] text-ink/70 text-center py-6">
               :: no DLQ events this session
             </p>
           ) : (
@@ -314,7 +312,7 @@ export function StreamDagView({
           title="CAUSAL_TRACE_LEDGER // CLICK ROW FOR RAW JSON"
           headerTone="ink"
           badge={
-            <span className="font-mono text-[10px] text-chartreuse tabular-nums">
+            <span className="font-mono text-[10px] text-paper tabular-nums">
               E2E {metrics.e2e_latency_ms} ms
             </span>
           }

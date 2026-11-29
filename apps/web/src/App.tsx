@@ -64,7 +64,7 @@ export function App() {
         />
       )}
       {view !== 'map' && (
-        <div className="h-full w-full ion-cream-canvas pl-[72px] pt-[68px] pr-3 pb-3">
+        <div className="h-full w-full ion-obsidian-canvas pl-[72px] pt-[68px] pr-3 pb-3">
           {view === 'waves' && (
             <ChargeWavesView city={city} chargers={stream.chargers} />
           )}
