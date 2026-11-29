@@ -318,4 +318,13 @@ async def ws_stream(websocket: WebSocket, city: str = Query("bengaluru")):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=int(os.getenv("WS_BRIDGE_PORT", "8000")), reload=False)
+    import logging
+    # Silence access log spam (/health, /v1/models probes) so stdout buffer never overflows
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=int(os.getenv("WS_BRIDGE_PORT", "8000")),
+        reload=False,
+        access_log=False,
+    )

@@ -789,4 +789,12 @@ def reset_sim():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=int(os.getenv("SIMULATOR_PORT", "8001")), reload=False)
+    import logging
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=int(os.getenv("SIMULATOR_PORT", "8001")),
+        reload=False,
+        access_log=False,
+    )
