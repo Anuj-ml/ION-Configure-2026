@@ -697,7 +697,7 @@ export function LiveMapView({
       {/* Left Paper Label Stack + SWARM_PROOF Window */}
       <section
         aria-label="Fleet pulse overview"
-        className="pointer-events-none fixed left-[84px] top-[72px] bottom-4 z-20 flex w-[288px] flex-col gap-2.5 overflow-y-auto pr-1"
+        className="pointer-events-none fixed left-[84px] top-[72px] bottom-4 z-20 flex w-[288px] flex-col gap-2.5 overflow-y-auto no-scrollbar pr-1"
       >
         <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3.5">
           <div className="flex items-start justify-between gap-2">
@@ -797,7 +797,7 @@ export function LiveMapView({
             </span>
           }
           className="pointer-events-auto"
-          bodyClassName="p-2.5 space-y-2 max-h-[250px] overflow-y-auto"
+          bodyClassName="p-2.5 space-y-2 max-h-[250px] overflow-y-auto no-scrollbar"
         >
           {allProofHazards.length === 0 ? (
             <p className="py-2 text-center font-mono text-[10px] text-muted">
@@ -1009,7 +1009,7 @@ export function LiveMapView({
             </span>
           }
           className="pointer-events-auto"
-          bodyClassName="p-3 space-y-2.5 max-h-[68vh] overflow-y-auto"
+          bodyClassName="p-3 space-y-2.5 max-h-[68vh] overflow-y-auto no-scrollbar"
         >
           {visibleActions.length === 0 ? (
             <p className="py-4 text-center font-mono text-[11px] text-muted">

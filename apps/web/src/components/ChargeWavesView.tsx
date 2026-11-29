@@ -2,13 +2,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import type { ChargerTruth, WaveSlot, CityId } from '../types';
 import { Barcode, CornerArrow, PhaseTrio, ReticleBadge, Sticker, Window } from './ui';
 
-const HUB_PLATE_BG: Record<ChargerTruth['verified_status'], string> = {
-  VERIFIED: 'bg-sage',
-  SUSPECT: 'bg-amber',
-  DERATED: 'bg-amber',
-  GHOST: 'bg-terracotta',
-};
-
 const SLOT_BG: Record<WaveSlot['status'], string> = {
   CHARGING: 'bg-chartreuse text-ink',
   SCHEDULED: 'bg-periwinkle text-ink',
@@ -67,11 +60,12 @@ function BayGantt({ hub }: { hub: ChargerTruth }) {
                 ) : baySlots.length === 0 ? (
                   <span className="font-mono text-[8px] text-muted uppercase">OPEN RUNWAY</span>
                 ) : (
-                  <div className="relative z-10 flex w-full gap-1 overflow-x-auto">
+                  <div className="relative z-10 h-6 w-full overflow-hidden">
                     <AnimatePresence mode="popLayout">
                       {baySlots.map((slot) => {
-                        const leftPct = Math.min(72, Math.round((slot.eta_min / 60) * 100));
-                        const widthPct = Math.max(24, Math.min(96 - leftPct, Math.round((slot.charge_duration_min / 60) * 100)));
+                        const leftPct = Math.min(68, Math.max(0, Math.round((slot.eta_min / 60) * 100)));
+                        const rawW = Math.max(20, Math.round((slot.charge_duration_min / 60) * 100));
+                        const widthPct = Math.min(100 - leftPct, rawW);
                         return (
                           <motion.div
                             key={`${slot.vehicle_id}-${slot.bay}`}
@@ -80,18 +74,16 @@ function BayGantt({ hub }: { hub: ChargerTruth }) {
                             animate={{ opacity: 1, scale: 1 }}
                             exit={{ opacity: 0 }}
                             transition={{ duration: 0.15 }}
-                            style={{ marginLeft: `${Math.min(45, leftPct * 0.6)}%`, minWidth: `${Math.max(46, widthPct)}%` }}
-                            className={`rounded-[6px] border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold shadow-[1px_1px_0_#181A18] ${SLOT_BG[slot.status]}`}
+                            style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                            className={`absolute top-0.5 bottom-0.5 rounded-[6px] border border-ink px-1.5 flex items-center justify-between gap-1 font-mono text-[9px] font-bold shadow-[1px_1px_0_#181A18] truncate ${SLOT_BG[slot.status]}`}
                             title={`${slot.vehicle_id} · ETA ${slot.eta_min}m · ${slot.start_soc_pct}%→${slot.target_soc_pct}% (${slot.kwh_needed.toFixed(1)} kWh)`}
                           >
-                            <div className="flex items-center justify-between gap-1">
-                              <span>{slot.vehicle_id}</span>
-                              <span>
-                                {slot.status === 'UNPLUG_NOW'
-                                  ? 'UNPLUG NOW'
-                                  : `${slot.start_soc_pct}→${slot.target_soc_pct}%`}
-                              </span>
-                            </div>
+                            <span className="truncate">{slot.vehicle_id}</span>
+                            <span className="shrink-0">
+                              {slot.status === 'UNPLUG_NOW'
+                                ? 'UNPLUG'
+                                : `${slot.start_soc_pct}→${slot.target_soc_pct}%`}
+                            </span>
                           </motion.div>
                         );
                       })}
@@ -107,18 +99,26 @@ function BayGantt({ hub }: { hub: ChargerTruth }) {
   );
 }
 
-function HubPlate({ hub }: { hub: ChargerTruth }) {
+const VERIFIED_ACCENTS = ['bg-sage', 'bg-periwinkle', 'bg-amber', 'bg-chartreuse'];
+
+function HubPlate({ hub, idx }: { hub: ChargerTruth; idx: number }) {
   const isGhost = hub.verified_status === 'GHOST';
+  const isDerated = hub.verified_status === 'DERATED' || hub.verified_status === 'SUSPECT';
   const occupancyPct = hub.bays_total > 0 ? (hub.bays_occupied / hub.bays_total) * 100 : 0;
+  const headerAccent = isGhost
+    ? 'bg-terracotta'
+    : isDerated
+      ? 'bg-amber'
+      : VERIFIED_ACCENTS[idx % VERIFIED_ACCENTS.length];
 
   return (
     <section
-      className={`ion-rugged p-4 text-ink flex flex-col justify-between gap-3 ${HUB_PLATE_BG[hub.verified_status]} ${
-        isGhost ? 'opacity-90' : ''
+      className={`ion-rugged text-ink overflow-hidden flex flex-col justify-between ${
+        isGhost ? 'bg-terracotta/25' : 'bg-paper'
       }`}
     >
-      {/* Hub header */}
-      <div className="flex items-start justify-between gap-2 border-b border-ink pb-2">
+      {/* Colored Header Band */}
+      <div className={`flex items-start justify-between gap-2 border-b-2 border-ink px-4 py-2.5 ${headerAccent}`}>
         <div className="min-w-0">
           <span className="font-mono text-[9px] font-bold uppercase tracking-widest">
             HUB // {hub.charger_id}
@@ -132,41 +132,43 @@ function HubPlate({ hub }: { hub: ChargerTruth }) {
         </Sticker>
       </div>
 
-      {/* Hairline spec readout */}
-      <div className="grid grid-cols-3 divide-x divide-ink border border-ink bg-paper/45 rounded-[6px] font-mono text-[10px]">
-        <div className="p-2">
-          <div className="text-[8px] text-ink/70 uppercase">RATED / EFF</div>
-          <div className="font-bold tabular-nums">
-            <span className={isGhost ? 'line-through opacity-60' : ''}>{hub.rated_kw}</span> / {hub.effective_kw.toFixed(0)} kW
+      <div className="p-3.5 flex flex-col gap-3 flex-1 justify-between">
+        {/* Hairline spec readout */}
+        <div className="grid grid-cols-3 divide-x divide-ink border border-ink bg-stone rounded-[6px] font-mono text-[10px]">
+          <div className="p-2">
+            <div className="text-[8px] text-ink/70 uppercase">RATED / EFF</div>
+            <div className="font-bold tabular-nums">
+              <span className={isGhost ? 'line-through opacity-60' : ''}>{hub.rated_kw}</span> / {hub.effective_kw.toFixed(0)} kW
+            </div>
+          </div>
+          <div className="p-2">
+            <div className="text-[8px] text-ink/70 uppercase">API STATUS</div>
+            <div className={`font-bold ${isGhost ? 'line-through text-terracotta-ink' : ''}`}>
+              {hub.api_status}
+            </div>
+          </div>
+          <div className="p-2">
+            <div className="text-[8px] text-ink/70 uppercase">OCCUPANCY</div>
+            <div className="font-bold tabular-nums">
+              {hub.bays_occupied}/{hub.bays_total} ({occupancyPct.toFixed(0)}%)
+            </div>
           </div>
         </div>
-        <div className="p-2">
-          <div className="text-[8px] text-ink/70 uppercase">API STATUS</div>
-          <div className={`font-bold ${isGhost ? 'line-through text-terracotta-ink' : ''}`}>
-            {hub.api_status}
-          </div>
-        </div>
-        <div className="p-2">
-          <div className="text-[8px] text-ink/70 uppercase">OCCUPANCY</div>
-          <div className="font-bold tabular-nums">
-            {hub.bays_occupied}/{hub.bays_total} ({occupancyPct.toFixed(0)}%)
-          </div>
-        </div>
-      </div>
 
-      {/* 60-min Bay-by-Time Gantt */}
-      <BayGantt hub={hub} />
+        {/* 60-min Bay-by-Time Gantt */}
+        <BayGantt hub={hub} />
 
-      {/* Footer barcode + batch glyph */}
-      <div className="flex items-center justify-between border-t border-ink pt-2">
-        <Barcode code={hub.charger_id} height={16} />
-        {isGhost ? (
-          <span className="font-mono text-[9px] font-bold uppercase">
-            PROBES: {hub.ghost_evidence_vehicles.join(', ') || 'DETECTED'} · 0 A
-          </span>
-        ) : (
-          <PhaseTrio />
-        )}
+        {/* Footer barcode + batch glyph */}
+        <div className="flex items-center justify-between border-t border-ink pt-2">
+          <Barcode code={hub.charger_id} height={16} />
+          {isGhost ? (
+            <span className="font-mono text-[9px] font-bold uppercase">
+              PROBES: {hub.ghost_evidence_vehicles.join(', ') || 'DETECTED'} · 0 A
+            </span>
+          ) : (
+            <PhaseTrio />
+          )}
+        </div>
       </div>
     </section>
   );
@@ -193,7 +195,7 @@ export function ChargeWavesView({ city, chargers }: Props) {
   const ghostCount = hubs.filter((h) => h.verified_status === 'GHOST').length;
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-night gap-4 pr-1 pb-4">
+    <div className="flex h-full flex-col overflow-y-auto no-scrollbar gap-4 pr-1 pb-4">
       {/* Rugged Header Plate (Stone + Amber Split) */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 shrink-0">
         <div className="ion-rugged bg-stone text-ink p-4 lg:col-span-7 flex items-center justify-between gap-4">
@@ -235,12 +237,12 @@ export function ChargeWavesView({ city, chargers }: Props) {
       {/* Hub Spec Plates Grid */}
       {sorted.length === 0 ? (
         <div className="flex flex-1 items-center justify-center">
-          <p className="font-mono text-sm text-paper/45">:: awaiting charger truth telemetry…</p>
+          <p className="font-mono text-sm text-muted">:: awaiting charger truth telemetry…</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {sorted.map((hub) => (
-            <HubPlate key={hub.charger_id} hub={hub} />
+          {sorted.map((hub, idx) => (
+            <HubPlate key={hub.charger_id} hub={hub} idx={idx} />
           ))}
         </div>
       )}

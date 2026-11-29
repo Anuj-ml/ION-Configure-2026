@@ -200,16 +200,18 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
   };
 
   return (
-    <div className="flex h-full overflow-hidden bg-night gap-3">
+    <div className="flex h-full overflow-hidden gap-3">
       {/* Left: Rugged Fleet Selector */}
-      <aside className="flex w-56 shrink-0 flex-col rounded-[18px] border-2 border-ink bg-paper/5 overflow-hidden">
-        <div className="border-b-2 border-ink bg-ink px-3 py-2.5 flex items-center justify-between">
-          <span className="font-wide text-[10px] text-paper">
+      <aside className="flex w-56 shrink-0 flex-col rounded-[18px] border-2 border-ink bg-paper shadow-[4px_4px_0_#181A18] overflow-hidden">
+        <div className="border-b-2 border-ink bg-amber px-3.5 py-2.5 flex items-center justify-between text-ink">
+          <span className="font-display text-[13px] tracking-wide uppercase">
             {city === 'bengaluru' ? 'BLR' : 'MUM'} FLEET
           </span>
-          <span className="font-mono text-[10px] text-chartreuse tabular-nums">{sorted.length} UNITS</span>
+          <span className="rounded-[6px] border-2 border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-bold text-ink tabular-nums">
+            {sorted.length} UNITS
+          </span>
         </div>
-        <div className="flex-1 overflow-y-auto divide-y divide-paper/10">
+        <div className="flex-1 overflow-y-auto no-scrollbar divide-y divide-ink/15">
           {sorted.map((t) => {
             const isSelected = t.vehicle_id === selectedVehicleId;
             return (
@@ -218,12 +220,12 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
                 type="button"
                 onClick={() => onSelectVehicle(t.vehicle_id)}
                 className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors duration-150 cursor-pointer ${
-                  isSelected ? 'bg-chartreuse text-ink' : 'text-paper hover:bg-paper/10'
+                  isSelected ? 'bg-chartreuse text-ink' : 'text-ink hover:bg-stone'
                 }`}
               >
                 <div>
                   <p className="font-wide text-[11px] font-bold">{t.vehicle_id}</p>
-                  <p className={`font-mono text-[9px] tabular-nums ${isSelected ? 'text-ink/80' : 'text-paper/55'}`}>
+                  <p className={`font-mono text-[9px] tabular-nums ${isSelected ? 'text-ink/80' : 'text-muted'}`}>
                     {t.soc_pct.toFixed(0)}% · {t.manifest_deficit_kwh >= 0 ? '+' : ''}
                     {t.manifest_deficit_kwh.toFixed(1)} kWh
                   </p>
@@ -242,10 +244,10 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
       </aside>
 
       {/* Right: Color-Blocked Industrial Hardware Bento */}
-      <div className="flex-1 overflow-y-auto pr-1 space-y-4">
+      <div className="flex-1 overflow-y-auto no-scrollbar pr-1 space-y-4">
         {!twin ? (
           <div className="flex h-full items-center justify-center">
-            <p className="font-mono text-sm text-paper/45">:: select a vehicle unit</p>
+            <p className="font-mono text-sm text-muted">:: select a vehicle unit</p>
           </div>
         ) : (
           <>

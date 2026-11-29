@@ -175,7 +175,7 @@ export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, top
   const visibleDlq = dlqEvents.slice(0, 60);
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-night gap-4 pr-1 pb-4">
+    <div className="flex h-full flex-col overflow-y-auto no-scrollbar gap-4 pr-1 pb-4">
       {/* Top Split Rugged Header */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 shrink-0">
         <div className="ion-rugged bg-stone text-ink p-4 lg:col-span-7 flex items-center justify-between gap-4">
@@ -226,7 +226,7 @@ export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, top
               stageIdx={i}
             />
             {i < STAGES.length - 1 && (
-              <span className="hidden xl:inline-block shrink-0 font-mono text-xl font-bold text-paper">
+              <span className="hidden xl:inline-block shrink-0 font-mono text-xl font-bold text-ink">
                 →
               </span>
             )}
@@ -257,7 +257,7 @@ export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, top
             </span>
           }
           className="lg:col-span-5"
-          bodyClassName="p-3 space-y-2 max-h-[300px] overflow-y-auto bg-stone"
+          bodyClassName="p-3 space-y-2 max-h-[300px] overflow-y-auto no-scrollbar bg-stone"
         >
           {visibleDlq.length === 0 ? (
             <p className="font-mono text-[11px] text-muted text-center py-6">
@@ -281,7 +281,7 @@ export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, top
           }
           bodyClassName="p-0 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x-2 divide-ink"
         >
-          <div className="lg:col-span-6 divide-y divide-ink/25 max-h-[260px] overflow-y-auto bg-paper">
+          <div className="lg:col-span-6 divide-y divide-ink/25 max-h-[260px] overflow-y-auto no-scrollbar bg-paper">
             {sortedActions.slice(0, 10).map((act) => {
               const selected = act.action_id === activeAction.action_id;
               const sumMs = act.causal_chain.reduce((s, c) => s + c.latency_ms, 0);
@@ -304,7 +304,7 @@ export function StreamDagView({ city, metrics, actions, dlqEvents, dlqTotal, top
               );
             })}
           </div>
-          <div className="lg:col-span-6 p-3 bg-ink text-chartreuse font-mono text-[10px] max-h-[260px] overflow-auto">
+          <div className="lg:col-span-6 p-3 bg-ink text-chartreuse font-mono text-[10px] max-h-[260px] overflow-auto no-scrollbar">
             <div className="mb-1 text-paper/70 uppercase text-[9px]">
               :: RAW JSON PAYLOAD ({activeAction.action_id})
             </div>

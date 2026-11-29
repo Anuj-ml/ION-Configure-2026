@@ -47,6 +47,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .font-display {
   font-family: var(--font-display);
   letter-spacing: -0.02em;
@@ -70,12 +78,18 @@
   line-height: 0.88;
 }
 
+/* Warm neo-brutalist cream print canvas for non-map views */
+.ion-cream-canvas {
+  background-color: #F3EAD8;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+}
+
 /* Rugged tactile grain overlay for secondary industrial spec plates */
 .ion-rugged {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.065'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.055'/%3E%3C/svg%3E");
   border-radius: 18px;
   border: 2px solid #181A18;
-  box-shadow: 4px 4px 0 #2B2E2A;
+  box-shadow: 4px 4px 0 #181A18;
 }
 
 /* 2.5% subtle paper grain via SVG fractalNoise data-URI */
@@ -138,6 +152,11 @@
   padding: 0 !important;
   border: 0 !important;
   white-space: nowrap !important;
+}
+
+.maplibregl-ctrl-bottom-right {
+  right: 378px !important;
+  bottom: 8px !important;
 }
 
 .maplibregl-ctrl-attrib {
