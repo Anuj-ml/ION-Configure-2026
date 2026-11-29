@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>04 · One Hazard Spike to a Dispatched Fix</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .seq-layout {
+    display: grid;
+    grid-template-columns: 1fr 355px;
+    gap: 18px;
+    align-items: start;
+  }
+  .seq-card {
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    background: var(--paper);
+    box-shadow: 4px 4px 0 var(--ink);
+    padding: 14px;
+  }
+  .side-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1620px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>04 · One Hazard Spike to a Dispatched Fix (End-to-End Sequence)</h1>
+      <p class="caption">Three correlated van anomalies confirm an H3 hazard, trigger an energy-deficit action with an if-ignored consequence, and close the loop after dispatcher approval.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC · SANDBOX ONLY</span>
+      <span class="badge bg-stone">MEASURED BRIDGE E2E: ~302 MS</span>
+    </div>
+  </header>
+
+  <div class="seq-layout">
+    <div class="seq-card">
+      <svg viewBox="0 0 1160 760" width="100%" xmlns="http://www.w3.org/2000/svg" style="display:block; font-family: 'Archivo', sans-serif;">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#181A18" />
+          </marker>
+          <marker id="arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#E46A4D" />
+          </marker>
+        </defs>
+
+        <!-- Actor Columns (10 actors) -->
+        <!-- x positions: 60, 175, 290, 405, 520, 635, 750, 865, 980, 1095 -->
+        <!-- Lifelines -->
+        <g stroke="#181A18" stroke-width="2" stroke-dasharray="6 5" opacity="0.55">
+          <line x1="60" y1="74" x2="60" y2="730" />
+          <line x1="175" y1="74" x2="175" y2="730" />
+          <line x1="290" y1="74" x2="290" y2="730" />
+          <line x1="405" y1="74" x2="405" y2="730" />
+          <line x1="520" y1="74" x2="520" y2="730" />
+          <line x1="635" y1="74" x2="635" y2="730" />
+          <line x1="750" y1="74" x2="750" y2="730" />
+          <line x1="865" y1="74" x2="865" y2="730" />
+          <line x1="980" y1="74" x2="980" y2="730" />
+          <line x1="1095" y1="74" x2="1095" y2="730" />
+        </g>
+
+        <!-- Condense Trust Band -->
+        <rect x="122" y="10" width="452" height="732" rx="14" fill="#DCF376" fill-opacity="0.22" stroke="#181A18" stroke-width="2" stroke-dasharray="8 5" />
+        <text x="348" y="28" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700" fill="#181A18">ON CONDENSE WORKSPACE</text>
+
+        <!-- Actor Header Boxes -->
+        <g font-size="14" font-weight="700" text-anchor="middle">
+          <rect x="10" y="38" width="100" height="40" rx="10" fill="#EAE9E2" stroke="#181A18" stroke-width="2" />
+          <text x="60" y="63">Vans (CAN)</text>
+
+          <rect x="128" y="38" width="94" height="40" rx="10" fill="#DCF376" stroke="#181A18" stroke-width="2" />
+          <text x="175" y="63">Stage 1</text>
+
+          <rect x="243" y="38" width="94" height="40" rx="10" fill="#DCF376" stroke="#181A18" stroke-width="2" />
+          <text x="290" y="63">Stage 2</text>
+
+          <rect x="358" y="38" width="94" height="40" rx="10" fill="#DCF376" stroke="#181A18" stroke-width="2" />
+          <text x="405" y="63">Stage 3</text>
+
+          <rect x="473" y="38" width="94" height="40" rx="10" fill="#DCF376" stroke="#181A18" stroke-width="2" />
+          <text x="520" y="63">Stage 5</text>
+
+          <rect x="588" y="38" width="94" height="40" rx="10" fill="#EAE9E2" stroke="#181A18" stroke-width="2" />
+          <text x="635" y="63">WS Bridge</text>
+
+          <rect x="703" y="38" width="94" height="40" rx="10" fill="#EAE9E2" stroke="#181A18" stroke-width="2" />
+          <text x="750" y="63">Console</text>
+
+          <rect x="818" y="38" width="94" height="40" rx="10" fill="#8D84F2" stroke="#181A18" stroke-width="2" />
+          <text x="865" y="63">ION Agent</text>
+
+          <rect x="933" y="38" width="94" height="40" rx="10" fill="#181A18" stroke="#181A18" stroke-width="2" />
+          <text x="980" y="63" fill="#F5F4EF">Dispatcher</text>
+
+          <rect x="1048" y="38" width="98" height="40" rx="10" fill="#EAE9E2" stroke="#181A18" stroke-width="2" />
+          <text x="1097" y="63">Simulator</text>
+        </g>
+
+        <!-- Step 1: Van 1 & 2 anomalies -->
+        <line x1="60" y1="115" x2="173" y2="115" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="116" y="107" text-anchor="middle" font-size="14" font-weight="600">Probe 1 shock/ABS</text>
+        <line x1="175" y1="130" x2="288" y2="130" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="232" y="123" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">valid</text>
+        <rect x="215" y="140" width="150" height="26" rx="8" fill="#F2B544" stroke="#181A18" stroke-width="2" />
+        <text x="290" y="158" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">PENDING 1/3</text>
+
+        <!-- Step 2: Van 2 & 3 -> ACTIVE -->
+        <line x1="60" y1="192" x2="173" y2="192" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="116" y="184" text-anchor="middle" font-size="14" font-weight="600">Probes 2 &amp; 3 (&le;60s)</text>
+        <line x1="175" y1="205" x2="288" y2="205" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <rect x="200" y="216" width="180" height="28" rx="8" fill="#E46A4D" stroke="#181A18" stroke-width="2" />
+        <text x="290" y="235" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">ACTIVE (LOCKED 3/3)</text>
+
+        <!-- Step 3: Stage 2 -> Stage 3 twin deficit -->
+        <line x1="290" y1="270" x2="403" y2="270" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="346" y="262" text-anchor="middle" font-size="14" font-weight="600">+8 km detour</text>
+        <rect x="330" y="280" width="150" height="26" rx="8" fill="#E46A4D" stroke="#181A18" stroke-width="2" />
+        <text x="405" y="298" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">margin &le; -1.0 kWh</text>
+
+        <!-- Step 4: Stage 3 -> Stage 5 PROPOSED -->
+        <line x1="405" y1="332" x2="518" y2="332" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="462" y="324" text-anchor="middle" font-size="14" font-weight="600">deficit twin</text>
+        <rect x="422" y="342" width="196" height="28" rx="8" fill="#DCF376" stroke="#181A18" stroke-width="2" />
+        <text x="520" y="361" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">PROPOSED + if_ignored</text>
+
+        <!-- Step 5: Bridge fan-out -> Console & Agent -->
+        <line x1="520" y1="396" x2="633" y2="396" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="576" y="388" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">Kafka</text>
+
+        <line x1="635" y1="416" x2="748" y2="416" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="692" y="408" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">WS (~302ms)</text>
+
+        <line x1="635" y1="442" x2="863" y2="442" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="750" y="434" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">WS cache update</text>
+
+        <!-- Step 6: Agent Briefing flips to ACTION -->
+        <line x1="865" y1="472" x2="752" y2="472" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="808" y="464" text-anchor="middle" font-size="14" font-weight="600">SSE Briefing: ACTION</text>
+
+        <!-- Step 7: Dispatcher APPROVES -> Bridge -> Stage 5 -->
+        <line x1="980" y1="510" x2="752" y2="510" stroke="#181A18" stroke-width="2.4" marker-end="url(#arr)" />
+        <text x="866" y="502" text-anchor="middle" font-size="14" font-weight="700">Clicks APPROVE</text>
+
+        <line x1="750" y1="538" x2="637" y2="538" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="694" y="530" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">POST /ack</text>
+
+        <line x1="635" y1="564" x2="522" y2="564" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="578" y="556" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">${TOPIC_PREFIX}ion.actions.ack</text>
+
+        <rect x="442" y="574" width="156" height="26" rx="8" fill="#6E9E75" stroke="#181A18" stroke-width="2" />
+        <text x="520" y="592" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">status = APPROVED</text>
+
+        <!-- Step 8: Simulator complies -> Stage 3 recovers -> Stage 5 RESOLVED -->
+        <line x1="520" y1="622" x2="1093" y2="622" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="806" y="614" text-anchor="middle" font-size="14" font-weight="700">${TOPIC_PREFIX}ion.actions.dispatch (APPROVED) &rarr; van reroutes, sheds stops, charges</text>
+
+        <line x1="1095" y1="652" x2="407" y2="652" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <text x="750" y="644" text-anchor="middle" font-size="14" font-weight="600">Updated fleet.jobs + charging CAN &rarr; margin recovers (&ge; 0 kWh)</text>
+
+        <line x1="405" y1="680" x2="518" y2="680" stroke="#181A18" stroke-width="2.2" marker-end="url(#arr)" />
+        <rect x="422" y="690" width="196" height="30" rx="8" fill="#6E9E75" stroke="#181A18" stroke-width="2" />
+        <text x="520" y="710" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">RESOLVED + realized ₹</text>
+      </svg>
+    </div>
+
+    <div class="side-stack">
+      <div class="panel panel-terracotta">
+        <h2 class="panel-title">Noise Rejected: 1-Car Bump</h2>
+        <p style="margin: 0 0 8px;">Single van hits pothole (<code>z_shock_g = 2.4</code>):</p>
+        <ol class="kv-list" style="margin-top: 0;">
+          <li>Stage 2 emits <code>PENDING 1/3</code> (<code>confidence: 0.33</code>).</li>
+          <li>Not counted as live hazard; Stage 3 applies <code>0 km</code> detour.</li>
+          <li>After <code>60s</code> with no 2nd/3rd van, expires as <code>EXPIRED_UNCONFIRMED</code>.</li>
+          <li>Zero false dispatch actions generated.</li>
+        </ol>
+      </div>
+
+      <div class="panel panel-stone">
+        <h2 class="panel-title">Measured Live Timings</h2>
+        <ul class="kv-list" style="margin-top: 4px;">
+          <li><strong>Bridge E2E:</strong> <code>~302 ms</code> (Kafka + network)</li>
+          <li><strong>Agent Briefing:</strong> <code>4s</code> debounce, <code>&ge;20s</code> min gap; Groq fallback <code>~2.5s</code></li>
+          <li><strong>Action Deadline:</strong> <code>120s</code> from <code>created_ts_ms</code></li>
+          <li><strong>Hazard TTL:</strong> <code>180s</code> active, shortened to <code>&le;15s</code> on 4 clean passes</li>
+        </ul>
+      </div>
+
+      <div class="panel panel-chartreuse">
+        <h2 class="panel-title">Sandbox Compliance</h2>
+        <p style="margin: 0;"><code>services/simulator/main.py</code> listens to <code>${TOPIC_PREFIX}ion.actions.dispatch</code> and simulates driver compliance when <code>status == "APPROVED"</code>. Zero real hardware control.</p>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>On Condense</span>
+      <span class="legend-item"><span class="swatch bg-stone"></span>Outside Condense</span>
+      <span class="legend-item"><span class="swatch bg-periwinkle"></span>AI Agent</span>
+      <span class="legend-item"><span class="swatch bg-terracotta"></span>Hazard / Deficit</span>
+      <span class="legend-item"><span class="swatch bg-sage"></span>Approved / Resolved</span>
+      <span class="legend-item"><span class="swatch bg-ink"></span>Human Dispatcher</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>

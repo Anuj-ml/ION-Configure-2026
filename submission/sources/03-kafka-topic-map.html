@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>03 · Kafka Topic Map (9 of 10 Cluster Cap)</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .topic-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 4px 4px 0 var(--ink);
+    background: var(--paper);
+  }
+  .topic-table th {
+    background: var(--ink);
+    color: var(--paper);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    text-align: left;
+    padding: 12px 14px;
+    text-transform: uppercase;
+  }
+  .topic-table td {
+    padding: 11px 14px;
+    border-top: 2px solid var(--ink);
+    vertical-align: middle;
+    font-size: 14px;
+  }
+  .topic-table tr.row-in { background: var(--stone); }
+  .topic-table tr.row-out { background: #F1F9C8; }
+  .topic-table tr.row-dlq { background: #FAD7CE; }
+  .dir-badge {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 4px 9px;
+    border-radius: 8px;
+    border: 2px solid var(--ink);
+    display: inline-block;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1480px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>03 · Kafka Topic Map (9 of 10 Cluster Cap &middot; 9/9 ION Budget)</h1>
+      <p class="caption">All 9 topics verified across <code>condense-transforms/main.py</code>, <code>services/simulator/main.py</code>, and <code>services/ws-bridge/main.py</code>; the AI agent adds zero topics.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC · SANDBOX ONLY</span>
+      <span class="badge bg-chartreuse">9 / 10 MAX TOPICS</span>
+    </div>
+  </header>
+
+  <table class="topic-table">
+    <thead>
+      <tr>
+        <th style="width: 46px;">#</th>
+        <th style="width: 280px;">Topic Name</th>
+        <th style="width: 120px;">Direction</th>
+        <th style="width: 135px;">Partition Key</th>
+        <th style="width: 195px;">Producer</th>
+        <th style="width: 240px;">Consumer(s)</th>
+        <th>Purpose &amp; Live Rate</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="row-in">
+        <td class="mono"><strong>01</strong></td>
+        <td><span class="topic-pill">${TOPIC_PREFIX}ion.can.telemetry</span></td>
+        <td><span class="dir-badge bg-paper">INPUT</span></td>
+        <td class="mono"><strong>vehicle_id</strong></td>
+        <td>Simulator (<code>:8001</code>)</td>
+        <td>Condense Stage 01; Bridge (meter)</td>
+        <td>2 Hz kinematics, Z-shock, ABS, brake, SOC, V/I/temp, AC kW (live ~72/s).</td>
+      </tr>
+      <tr class="row-in">
+        <td class="mono"><strong>02</strong></td>
+        <td><span class="topic-pill">${TOPIC_PREFIX}ion.fleet.jobs</span></td>
+        <td><span class="dir-badge bg-paper">INPUT</span></td>
+        <td class="mono"><strong>vehicle_id</strong></td>
+        <td>Simulator (<code>:8001</code>)</td>
+        <td>Condense Stage 03; Bridge (meter)</td>
+        <td>Active delivery manifests: <code>remaining_route_km</code>, <code>next_hexes</code>, <code>stops[]</code> (~18/s).</td>
+      </tr>
+      <tr class="row-in">
+        <td class="mono"><strong>03</strong></td>
+        <td><span class="topic-pill">${TOPIC_PREFIX}ion.grid.chargers</span></td>
+        <td><span class="dir-badge bg-paper">INPUT</span></td>
+        <td class="mono"><strong>charger_id</strong></td>
+        <td>Simulator (<code>:8001</code>)</td>
+        <td>Condense Stage 04; Bridge (meter)</td>
+        <td>Simulated charger API status (<code>AVAILABLE</code>), <code>rated_kw</code>, bay counts (~4/s).</td>
+      </tr>
+      <tr class="row-in">
+        <td class="mono"><strong>04</strong></td>
+        <td><span class="topic-pill ack">${TOPIC_PREFIX}ion.actions.ack</span></td>
+        <td><span class="dir-badge bg-ink">INPUT (ACK)</span></td>
+        <td class="mono"><strong>action_id</strong></td>
+        <td>WS Bridge (<code>POST /ack</code>)</td>
+        <td>Condense Stage 05; Bridge (meter)</td>
+        <td>Human (<code>dispatcher</code>) or Autopilot (<code>agent:autopilot</code>) <code>APPROVED</code> / <code>OVERRIDDEN</code> ack.</td>
+      </tr>
+      <tr class="row-dlq">
+        <td class="mono"><strong>05</strong></td>
+        <td><span class="topic-pill dlq">${TOPIC_PREFIX}ion.dlq.malformed</span></td>
+        <td><span class="dir-badge bg-terracotta">OUTPUT (DLQ)</span></td>
+        <td class="mono"><strong>vehicle_id</strong></td>
+        <td>Condense Stage 01</td>
+        <td>WS Bridge &rarr; Console (Under the Hood)</td>
+        <td>Quarantined frames: <code>BAD_JSON</code>, <code>BAD_SCHEMA</code>, <code>PHYSICS_OOB</code>, <code>GPS_TELEPORT</code>, <code>LATE_TUNNEL_BACKFILL</code>.</td>
+      </tr>
+      <tr class="row-out">
+        <td class="mono"><strong>06</strong></td>
+        <td><span class="topic-pill condense">${TOPIC_PREFIX}ion.hazards.geofences</span></td>
+        <td><span class="dir-badge bg-chartreuse">OUTPUT</span></td>
+        <td class="mono"><strong>h3_index</strong></td>
+        <td>Condense Stage 02</td>
+        <td>WS Bridge &rarr; Console + Agent cache</td>
+        <td>H3 res-9 swarm hazards (<code>PENDING</code>, <code>ACTIVE</code>, <code>CLEARING</code>, <code>EXPIRED</code>, <code>EXPIRED_UNCONFIRMED</code>).</td>
+      </tr>
+      <tr class="row-out">
+        <td class="mono"><strong>07</strong></td>
+        <td><span class="topic-pill condense">${TOPIC_PREFIX}ion.vehicle.twins</span></td>
+        <td><span class="dir-badge bg-chartreuse">OUTPUT</span></td>
+        <td class="mono"><strong>vehicle_id</strong></td>
+        <td>Condense Stage 03</td>
+        <td>WS Bridge &rarr; Console + Agent cache</td>
+        <td>Digital twin: live <code>Wh/km</code>, <code>effective_range_km</code>, <code>manifest_deficit_kwh</code>, <code>shortfall_km</code> (~72/s).</td>
+      </tr>
+      <tr class="row-out">
+        <td class="mono"><strong>08</strong></td>
+        <td><span class="topic-pill condense">${TOPIC_PREFIX}ion.chargers.truth</span></td>
+        <td><span class="dir-badge bg-chartreuse">OUTPUT</span></td>
+        <td class="mono"><strong>charger_id</strong></td>
+        <td>Condense Stage 04</td>
+        <td>WS Bridge &rarr; Console + Agent cache</td>
+        <td>Fleet-verified status (<code>VERIFIED|SUSPECT|GHOST|DERATED</code>), <code>effective_kw</code>, <code>wave_slots[]</code> (~4/s).</td>
+      </tr>
+      <tr class="row-out">
+        <td class="mono"><strong>09</strong></td>
+        <td><span class="topic-pill condense">${TOPIC_PREFIX}ion.actions.dispatch</span></td>
+        <td><span class="dir-badge bg-chartreuse">OUTPUT</span></td>
+        <td class="mono"><strong>action_id</strong></td>
+        <td>Condense Stage 05</td>
+        <td>WS Bridge &rarr; Console + Agent; Simulator</td>
+        <td>Lifecycle actions (<code>PROPOSED</code>&rarr;<code>RESOLVED</code>), <code>if_ignored</code>, <code>causal_chain[]</code>, <code>session_totals</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-stone"></span>Input Topic (Outside &rarr; Condense)</span>
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>Condense Output Topic</span>
+      <span class="legend-item"><span class="swatch bg-terracotta"></span>DLQ Quarantine Topic</span>
+      <span class="legend-item"><span class="swatch bg-ink"></span>Ack Feedback Topic</span>
+      <span class="legend-item">Note: <code>ws-bridge</code> subscribes to all 9 topics solely to meter live rates on inputs and fan out outputs.</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>09 · Dispatcher Flow: 4 Questions to Console Components</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .q-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+    align-items: stretch;
+  }
+  .q-col {
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    box-shadow: 4px 4px 0 var(--ink);
+    background: var(--paper);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .q-head {
+    padding: 14px 16px;
+    border-bottom: 2px solid var(--ink);
+  }
+  .q-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    margin-bottom: 4px;
+  }
+  .q-head h2 {
+    margin: 0;
+    font-family: 'Archivo Black', sans-serif;
+    font-size: 20px;
+    line-height: 1.15;
+  }
+  .q-body {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: 1;
+  }
+  .ui-card {
+    border: 2px solid var(--ink);
+    border-radius: 12px;
+    background: var(--stone);
+    padding: 10px 12px;
+  }
+  .ui-card.agent { background: #DCD9FA; }
+  .ui-card.live { background: var(--chartreuse); }
+  .ui-card.human { background: var(--ink); color: var(--paper); }
+  .ui-card h3 {
+    margin: 0 0 4px;
+    font-family: 'Archivo Black', sans-serif;
+    font-size: 15px;
+  }
+  .ui-card p {
+    margin: 0;
+    font-size: 14px;
+  }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1520px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>09 · Dispatcher Workflow: Four Questions Mapped to Console UI</h1>
+      <p class="caption">Every screen and panel in <code>apps/web/</code> answers one of the shift dispatcher&apos;s four operational questions for the 18-van Mumbai fleet.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC · SANDBOX ONLY</span>
+      <span class="badge bg-stone">MUMBAI · 18 VANS · 4 VIEWS</span>
+    </div>
+  </header>
+
+  <div class="q-grid">
+    <!-- Q1 -->
+    <section class="q-col">
+      <div class="q-head bg-sage">
+        <div class="q-num">QUESTION 01</div>
+        <h2>&ldquo;Is my fleet OK?&rdquo;</h2>
+      </div>
+      <div class="q-body">
+        <div class="ui-card">
+          <h3>Persistent Operator Header</h3>
+          <p><code>NavShell.tsx</code>: live connection dot, <code>events/s &middot; e2e ms &middot; DLQ</code>, Mumbai 18-van scope, <code>SANDBOX</code> badge.</p>
+        </div>
+        <div class="ui-card agent">
+          <h3>SHIFT BRIEFING Card</h3>
+          <p><code>LiveMapView.tsx</code> + Agent SSE: 1-sentence headline, <code>OK | WATCH | ACTION</code> tone, and <code>NEEDS ACTION / WATCH / ON TRACK</code> counters.</p>
+        </div>
+        <div class="ui-card">
+          <h3>FLEET_BOARD (18/18)</h3>
+          <p>Sorted worst-margin first: status pill (<code>ACTION | WATCH | CHRG | OK</code>), margin kWh, manifest stops progress bar.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Q2 -->
+    <section class="q-col">
+      <div class="q-head bg-terracotta">
+        <div class="q-num">QUESTION 02</div>
+        <h2>&ldquo;Who needs me &amp; by when?&rdquo;</h2>
+      </div>
+      <div class="q-body">
+        <div class="ui-card">
+          <h3>Pulsing Map Pins &amp; Prisms</h3>
+          <p>Deck.gl + MapLibre: vans needing action pulse in terracotta with margin badge; hazards show landmark name, type, and <code>TTL</code>.</p>
+        </div>
+        <div class="ui-card live">
+          <h3>ACTION QUEUE Sorting</h3>
+          <p>Sorted by <code>CRITICAL | HIGH | NORMAL</code> urgency, then <code>120s</code> <code>CountdownRing</code> deadline (<code>+n more</code> collapsed).</p>
+        </div>
+        <div class="ui-card">
+          <h3>IF IGNORED + SWARM_PROOF</h3>
+          <p>Consequence line (<code>shortfall_km</code>, <code>breach_eta_min</code>, <code>₹</code> loss) + <code>1/3 &rarr; 2/3 &rarr; LOCKED</code> hazard proof timeline.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Q3 -->
+    <section class="q-col">
+      <div class="q-head bg-chartreuse">
+        <div class="q-num">QUESTION 03</div>
+        <h2>&ldquo;What should I do?&rdquo;</h2>
+      </div>
+      <div class="q-body">
+        <div class="ui-card human">
+          <h3>Approve / Override Controls</h3>
+          <p>One-sentence fix + <code>APPROVE</code> or <code>OVERRIDE</code> (<code>Driver unavailable</code>, <code>Charger known bad</code>, <code>Customer priority</code>, <code>Other</code>).</p>
+        </div>
+        <div class="ui-card agent">
+          <h3>Ask ION &amp; Comms Drafts</h3>
+          <p><code>Ask ION</code> dock answers grounded questions with clickable evidence chips. <code>CommsDraftModal</code> generates <code>en / hi / mr</code> driver notes.</p>
+        </div>
+        <div class="ui-card">
+          <h3>Chargers &amp; Autopilot</h3>
+          <p><code>ChargeWavesView</code> shows 60m bay Gantt, <code>UNPLUG NOW</code> &amp; Ghost hubs. <code>AUTOPILOT</code> toggle + kill switch auto-approves low-risk items.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Q4 -->
+    <section class="q-col">
+      <div class="q-head bg-amber">
+        <div class="q-num">QUESTION 04</div>
+        <h2>&ldquo;Did it work?&rdquo;</h2>
+      </div>
+      <div class="q-body">
+        <div class="ui-card live">
+          <h3>Top-Right Totals Strip</h3>
+          <p><code>SAVED TODAY ₹</code> (realized), <code>AT RISK ₹</code>, <code>SLA MIN SAVED</code>, <code>BAD-CHARGER TRIPS AVOIDED</code>.</p>
+        </div>
+        <div class="ui-card">
+          <h3>Lifecycle &amp; Activity Feed</h3>
+          <p>Queue cards transition <code>PROPOSED &rarr; APPROVED &rarr; RESOLVED</code>; <code>FEED</code> logs dispatcher, Autopilot, and sandbox comms.</p>
+        </div>
+        <div class="ui-card">
+          <h3>Van Detail &amp; Under the Hood</h3>
+          <p><code>VehicleTwinView</code> compares Dashboard vs Reality range rings. <code>StreamDagView</code> audits 9/9 topic rates, DLQ, causal JSON &amp; Agent trace.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>Live Intervention UI</span>
+      <span class="legend-item"><span class="swatch bg-periwinkle"></span>ION Agent Surface</span>
+      <span class="legend-item"><span class="swatch bg-stone"></span>Telemetry / Audit View</span>
+      <span class="legend-item"><span class="swatch bg-ink"></span>Human Decision Control</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>

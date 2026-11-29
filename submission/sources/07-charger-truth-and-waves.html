@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>07 · Charger Truth &amp; 60-Min Charge-Wave Engine</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .cw-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+  }
+  .flow-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .step-box {
+    border: 2px solid var(--ink);
+    border-radius: 12px;
+    padding: 10px 14px;
+    background: var(--paper);
+  }
+  .step-box h3 {
+    margin: 0 0 4px;
+    font-family: 'Archivo Black', sans-serif;
+    font-size: 15px;
+  }
+  .arrow-down {
+    text-align: center;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .formula {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    background: var(--stone);
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-top: 6px;
+  }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1480px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>07 · Passive Charger Truth &amp; 60-Min Charge-Wave Engine (Stage 04 + Stage 05)</h1>
+      <p class="caption">Fleet telemetry overrides lying charger APIs, staggers arrivals across bays below the 80% taper cliff, and issues <code>UNPLUG_NOW</code> when a plugged van meets its target.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC · SANDBOX ONLY</span>
+      <span class="badge bg-chartreuse">CONDENSE STAGE 04 &rarr; 05</span>
+    </div>
+  </header>
+
+  <div class="cw-grid">
+    <!-- LEFT: GHOST BAY & SILENT DERATE DETECTION -->
+    <div class="panel panel-stone flow-col">
+      <h2 class="panel-title">A. Passive Charger Truth Detection (<code>_update_charger_truth</code>)</h2>
+      <div class="step-box">
+        <h3>1. Spatial Join (H3 res-9 or &le; 0.25 km)</h3>
+        <div>Match each valid <code>${TOPIC_PREFIX}ion.can.telemetry</code> frame against city chargers from <code>${TOPIC_PREFIX}ion.grid.chargers</code>.</div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <!-- Ghost branch -->
+        <div class="flow-col" style="gap: 8px;">
+          <div class="step-box" style="background: var(--amber);">
+            <h3>2a. Ghost Bay Probe</h3>
+            <div><code>api_status == "AVAILABLE"</code><br /><code>speed_kmh &lt; 2.0</code><br /><code>!is_charging</code> &amp; <code>|pack_current_a| &lt; 1.0</code></div>
+          </div>
+          <div class="arrow-down">&darr;</div>
+          <div class="step-box">
+            <div><code>dwell &ge; 6,000 ms</code> (<code>GHOST_DWELL_MS</code>)<br />AND <code>|&Delta;soc_pct| &le; 0.2%</code></div>
+          </div>
+          <div class="arrow-down">&darr;</div>
+          <div class="step-box" style="background: var(--terracotta);">
+            <h3>Ghost Verdict</h3>
+            <div><strong>1 van:</strong> <code>SUSPECT</code><br /><strong>&ge;2 distinct vans:</strong> <code>GHOST</code>, <code>effective_kw = 0.0</code>.<br />Stage 5 excludes from routing &amp; adds <code>wasted_trips_avoided += 1</code>.</div>
+          </div>
+        </div>
+
+        <!-- Derate branch -->
+        <div class="flow-col" style="gap: 8px;">
+          <div class="step-box" style="background: var(--amber);">
+            <h3>2b. Silent Derate Probe</h3>
+            <div><code>is_charging == True</code> at <code>cid</code><br /><code>soc_pct &lt; 70.0%</code> (pre-taper)<br /><code>actual_kw = |V &times; I| / 1000</code></div>
+          </div>
+          <div class="arrow-down">&darr;</div>
+          <div class="step-box">
+            <div><code>actual_kw &lt; 0.65 &times; rated_kw</code><br />sustained for <code>&ge; 8,000 ms</code> (<code>DERATE_MS</code>)</div>
+          </div>
+          <div class="arrow-down">&darr;</div>
+          <div class="step-box" style="background: var(--amber);">
+            <h3>Derated Verdict</h3>
+            <div><code>verified_status = "DERATED"</code><br /><code>effective_kw = actual_kw</code>.<br />Wave slot durations automatically lengthen using <code>effective_kw</code>.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT: SPLASH CHARGE WAVE ENGINE + UNPLUG_NOW -->
+    <div class="panel panel-chartreuse flow-col">
+      <h2 class="panel-title">B. Minimum-Viable Splash Charge &amp; <code>UNPLUG_NOW</code> (<code>_build_charger_truth</code>)</h2>
+      <div class="step-box">
+        <h3>1. Candidate Selection &amp; Nearest Verified Hub</h3>
+        <div>Include city vans with <code>manifest_deficit_kwh &lt; 0</code> OR <code>soc_pct &lt; 35%</code> (or currently charging at hub). Route each van to nearest hub where <code>verified_status != "GHOST"</code> and <code>effective_kw &gt; 0</code>.</div>
+      </div>
+
+      <div class="step-box">
+        <h3>2. Minimum-Viable Splash Target (Avoids 80&ndash;100% Taper Cliff)</h3>
+        <div>Simulator models <code>1.0&times;</code> rated speed under <code>80%</code> SOC and <code>0.35&times;</code> above <code>80%</code>. Stage 4 caps splash targets at <code>80%</code>:</div>
+        <div class="formula">
+          needed_kwh = |min(0, manifest_deficit_kwh)| + 2.5<br />
+          target_soc_pct = min(80, round(soc + (needed_kwh / (40.0 &times; soh)) &times; 100))<br />
+          charge_duration_min = max(5, round((needed_kwh / effective_kw) &times; 60))
+        </div>
+      </div>
+
+      <div class="step-box">
+        <h3>3. 60-Minute Bay Deconflicter</h3>
+        <div>Sort candidates by lowest <code>soc_pct</code>; assign earliest-free bay: <code>start_min = max(eta_min, bay_free_at[bay])</code>, skipping if <code>start_min &gt; 55 min</code>.</div>
+      </div>
+
+      <div class="step-box" style="background: var(--terracotta);">
+        <h3>4. <code>UNPLUG_NOW</code> Directive (Stage 04 &rarr; Stage 05)</h3>
+        <div>Triggered when a plugged van has <code>soc_pct &ge; 68.0%</code> AND <code>manifest_deficit_kwh &ge; 0.0</code> AND incoming <code>len(wave_slots) &ge; 2</code> (respecting <code>10s</code> unplug cooldown). Frees the bay for low-SOC vans (<code>est_cost_avoided_inr = ₹620</code>, <code>120s</code> deadline).</div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>Condense Wave &amp; Splash Math</span>
+      <span class="legend-item"><span class="swatch bg-terracotta"></span>Ghost Hub / UNPLUG_NOW</span>
+      <span class="legend-item"><span class="swatch bg-amber"></span>Suspect / Derated</span>
+      <span class="legend-item"><span class="swatch bg-stone"></span>Outside / Input Context</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>

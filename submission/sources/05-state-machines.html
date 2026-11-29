@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>05 · ION State Machines (Hazard, Action, Charger Truth)</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .sm-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .sm-panel {
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    background: var(--paper);
+    box-shadow: 4px 4px 0 var(--ink);
+    padding: 14px 18px;
+  }
+  .sm-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1480px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>05 · Stateful Lifecycles in Condense (Stages 02, 04, 05)</h1>
+      <p class="caption">Exact transitions and thresholds implemented in <code>condense-transforms/pipeline.py</code> for H3 swarm hazards, dispatch actions, and passive charger verification.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC · SANDBOX ONLY</span>
+      <span class="badge bg-chartreuse">100% STATE IN CONDENSE</span>
+    </div>
+  </header>
+
+  <div class="sm-stack">
+    <!-- 1. HAZARD STATE MACHINE -->
+    <div class="sm-panel">
+      <div class="sm-head">
+        <h2 class="panel-title" style="margin:0;">1. Hazard Consensus Lifecycle (Stage 02 &middot; keyed by <code>h3_index</code> res-9)</h2>
+        <span class="topic-pill condense">${TOPIC_PREFIX}ion.hazards.geofences</span>
+      </div>
+      <svg viewBox="0 0 1380 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="display:block; font-family: 'Archivo', sans-serif;">
+        <defs>
+          <marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#181A18" />
+          </marker>
+        </defs>
+        <!-- Anomaly trigger pill -->
+        <rect x="10" y="34" width="195" height="54" rx="10" fill="#EAE9E2" stroke="#181A18" stroke-width="2" />
+        <text x="107" y="56" text-anchor="middle" font-weight="700" font-size="14">Anomaly Frame</text>
+        <text x="107" y="75" text-anchor="middle" font-family="JetBrains Mono" font-size="14">z&ge;1.8 | abs | brake</text>
+
+        <line x1="205" y1="61" x2="262" y2="61" stroke="#181A18" stroke-width="2.2" marker-end="url(#m1)" />
+
+        <!-- PENDING -->
+        <rect x="255" y="28" width="250" height="66" rx="12" fill="#F2B544" stroke="#181A18" stroke-width="2.5" />
+        <text x="380" y="54" text-anchor="middle" font-family="Archivo Black" font-size="16">PENDING (1/3, 2/3)</text>
+        <text x="380" y="77" text-anchor="middle" font-family="JetBrains Mono" font-size="14">60s window &middot; not geofence</text>
+
+        <!-- PENDING -> EXPIRED_UNCONFIRMED -->
+        <line x1="380" y1="94" x2="380" y2="124" stroke="#181A18" stroke-width="2.2" marker-end="url(#m1)" />
+        <rect x="220" y="127" width="320" height="46" rx="10" fill="#EAE9E2" stroke="#181A18" stroke-width="2" />
+        <text x="380" y="155" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">EXPIRED_UNCONFIRMED (after 60s)</text>
+
+        <!-- PENDING -> ACTIVE -->
+        <line x1="505" y1="61" x2="645" y2="61" stroke="#181A18" stroke-width="2.2" marker-end="url(#m1)" />
+        <text x="575" y="49" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">&ge;3 distinct vans</text>
+
+        <!-- ACTIVE -->
+        <rect x="648" y="28" width="220" height="66" rx="12" fill="#E46A4D" stroke="#181A18" stroke-width="2.5" />
+        <text x="758" y="54" text-anchor="middle" font-family="Archivo Black" font-size="16">ACTIVE (LOCKED)</text>
+        <text x="758" y="77" text-anchor="middle" font-family="JetBrains Mono" font-size="14">TTL 180s &middot; +8km detour</text>
+
+        <!-- ACTIVE -> CLEARING -->
+        <line x1="868" y1="61" x2="1018" y2="61" stroke="#181A18" stroke-width="2.2" marker-end="url(#m1)" />
+        <text x="943" y="42" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">4 clean passes</text>
+        <text x="943" y="82" text-anchor="middle" font-family="JetBrains Mono" font-size="14">z&lt;0.7 &amp; spd&gt;25</text>
+
+        <!-- CLEARING -->
+        <rect x="1021" y="28" width="180" height="66" rx="12" fill="#F2B544" stroke="#181A18" stroke-width="2.5" />
+        <text x="1111" y="54" text-anchor="middle" font-family="Archivo Black" font-size="16">CLEARING</text>
+        <text x="1111" y="77" text-anchor="middle" font-family="JetBrains Mono" font-size="14">TTL &le; 15s</text>
+
+        <!-- ACTIVE / CLEARING -> EXPIRED -->
+        <line x1="758" y1="94" x2="758" y2="148" stroke="#181A18" stroke-width="2.2" />
+        <line x1="758" y1="148" x2="1220" y2="148" stroke="#181A18" stroke-width="2.2" marker-end="url(#m1)" />
+        <line x1="1111" y1="94" x2="1111" y2="148" stroke="#181A18" stroke-width="2.2" />
+        <text x="925" y="138" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">ts_ms &ge; expires_ts_ms</text>
+        <rect x="1224" y="124" width="144" height="46" rx="10" fill="#6E9E75" stroke="#181A18" stroke-width="2" />
+        <text x="1296" y="152" text-anchor="middle" font-family="Archivo Black" font-size="16">EXPIRED</text>
+      </svg>
+    </div>
+
+    <!-- 2. ACTION STATE MACHINE -->
+    <div class="sm-panel">
+      <div class="sm-head">
+        <h2 class="panel-title" style="margin:0;">2. Dispatch Action Lifecycle (Stage 05 &middot; keyed by <code>action_id</code>)</h2>
+        <span class="topic-pill condense">${TOPIC_PREFIX}ion.actions.dispatch</span>
+      </div>
+      <svg viewBox="0 0 1380 215" width="100%" xmlns="http://www.w3.org/2000/svg" style="display:block; font-family: 'Archivo', sans-serif;">
+        <defs>
+          <marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#181A18" />
+          </marker>
+        </defs>
+        <!-- Trigger -->
+        <rect x="10" y="70" width="220" height="68" rx="10" fill="#EAE9E2" stroke="#181A18" stroke-width="2" />
+        <text x="120" y="95" text-anchor="middle" font-weight="700" font-size="14">Trigger (Stage 05)</text>
+        <text x="120" y="116" text-anchor="middle" font-family="JetBrains Mono" font-size="14">margin&le;-1.0 | hazard</text>
+        <text x="120" y="133" text-anchor="middle" font-family="JetBrains Mono" font-size="14">| UNPLUG_NOW</text>
+
+        <line x1="230" y1="104" x2="288" y2="104" stroke="#181A18" stroke-width="2.2" marker-end="url(#m2)" />
+
+        <!-- PROPOSED -->
+        <rect x="275" y="70" width="245" height="68" rx="12" fill="#DCF376" stroke="#181A18" stroke-width="2.5" />
+        <text x="397" y="98" text-anchor="middle" font-family="Archivo Black" font-size="17">PROPOSED</text>
+        <text x="397" y="122" text-anchor="middle" font-family="JetBrains Mono" font-size="14">120s deadline + if_ignored</text>
+
+        <!-- Branch top: OVERRIDDEN -->
+        <path d="M 520 86 L 625 38 L 700 38" fill="none" stroke="#181A18" stroke-width="2.2" marker-end="url(#m2)" />
+        <text x="585" y="34" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">ack: OVERRIDDEN</text>
+        <rect x="704" y="12" width="260" height="50" rx="10" fill="#181A18" stroke="#181A18" stroke-width="2" />
+        <text x="834" y="42" text-anchor="middle" font-family="Archivo Black" font-size="15" fill="#F5F4EF">OVERRIDDEN (300s cool)</text>
+
+        <!-- Branch mid: APPROVED -->
+        <line x1="520" y1="104" x2="700" y2="104" stroke="#181A18" stroke-width="2.2" marker-end="url(#m2)" />
+        <text x="610" y="95" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">ack: APPROVED</text>
+        <rect x="704" y="76" width="260" height="56" rx="12" fill="#6E9E75" stroke="#181A18" stroke-width="2.5" />
+        <text x="834" y="101" text-anchor="middle" font-family="Archivo Black" font-size="16">APPROVED</text>
+        <text x="834" y="121" text-anchor="middle" font-family="JetBrains Mono" font-size="14">actions+=1 &middot; sim complies</text>
+
+        <!-- APPROVED -> RESOLVED -->
+        <line x1="964" y1="104" x2="1124" y2="104" stroke="#181A18" stroke-width="2.2" marker-end="url(#m2)" />
+        <text x="1044" y="88" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">margin&ge;0 | chg</text>
+        <text x="1044" y="125" text-anchor="middle" font-family="JetBrains Mono" font-size="14">| unplugged</text>
+        <rect x="1128" y="72" width="240" height="64" rx="12" fill="#6E9E75" stroke="#181A18" stroke-width="2.5" />
+        <text x="1248" y="99" text-anchor="middle" font-family="Archivo Black" font-size="17">RESOLVED</text>
+        <text x="1248" y="121" text-anchor="middle" font-family="JetBrains Mono" font-size="14">realized ₹ + SLA + 300s cool</text>
+
+        <!-- Branch bottom: EXPIRED_UNACTIONED -->
+        <path d="M 506 122 L 620 174 L 700 174" fill="none" stroke="#181A18" stroke-width="2.2" marker-end="url(#m2)" />
+        <text x="580" y="196" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">ts &ge; deadline (120s)</text>
+        <rect x="704" y="148" width="320" height="50" rx="10" fill="#E46A4D" stroke="#181A18" stroke-width="2" />
+        <text x="864" y="178" text-anchor="middle" font-family="Archivo Black" font-size="15">EXPIRED_UNACTIONED (+inaction ₹)</text>
+      </svg>
+    </div>
+
+    <!-- 3. CHARGER TRUTH STATE MACHINE -->
+    <div class="sm-panel">
+      <div class="sm-head">
+        <h2 class="panel-title" style="margin:0;">3. Charger Truth Lifecycle (Stage 04 &middot; keyed by <code>charger_id</code>)</h2>
+        <span class="topic-pill condense">${TOPIC_PREFIX}ion.chargers.truth</span>
+      </div>
+      <svg viewBox="0 0 1380 205" width="100%" xmlns="http://www.w3.org/2000/svg" style="display:block; font-family: 'Archivo', sans-serif;">
+        <defs>
+          <marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#181A18" />
+          </marker>
+        </defs>
+        <!-- VERIFIED -->
+        <rect x="20" y="54" width="230" height="68" rx="12" fill="#6E9E75" stroke="#181A18" stroke-width="2.5" />
+        <text x="135" y="83" text-anchor="middle" font-family="Archivo Black" font-size="17">VERIFIED</text>
+        <text x="135" y="106" text-anchor="middle" font-family="JetBrains Mono" font-size="14">effective_kw = rated_kw</text>
+
+        <!-- VERIFIED -> SUSPECT -->
+        <line x1="250" y1="68" x2="540" y2="44" stroke="#181A18" stroke-width="2.2" marker-end="url(#m3)" />
+        <text x="395" y="34" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">1 van: &ge;6s dwell, 0A, &Delta;SOC&le;0.2%</text>
+        <rect x="544" y="16" width="235" height="58" rx="12" fill="#F2B544" stroke="#181A18" stroke-width="2.5" />
+        <text x="661" y="42" text-anchor="middle" font-family="Archivo Black" font-size="16">SUSPECT (1 probe)</text>
+        <text x="661" y="63" text-anchor="middle" font-family="JetBrains Mono" font-size="14">effective_kw = rated_kw</text>
+
+        <!-- SUSPECT -> GHOST -->
+        <line x1="779" y1="44" x2="1070" y2="44" stroke="#181A18" stroke-width="2.2" marker-end="url(#m3)" />
+        <text x="925" y="34" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">&ge;2 distinct vans dwell 0A</text>
+        <rect x="1074" y="16" width="275" height="58" rx="12" fill="#E46A4D" stroke="#181A18" stroke-width="2.5" />
+        <text x="1211" y="42" text-anchor="middle" font-family="Archivo Black" font-size="16">GHOST (API: AVAILABLE)</text>
+        <text x="1211" y="63" text-anchor="middle" font-family="JetBrains Mono" font-size="14">effective_kw = 0.0 (blocked)</text>
+
+        <!-- VERIFIED <-> DERATED -->
+        <line x1="250" y1="106" x2="540" y2="128" stroke="#181A18" stroke-width="2.2" marker-end="url(#m3)" />
+        <text x="385" y="146" text-anchor="middle" font-family="JetBrains Mono" font-size="14" font-weight="700">soc&lt;70% &amp; kW &lt; 0.65&times;rated (&ge;8s)</text>
+        <rect x="544" y="100" width="320" height="58" rx="12" fill="#F2B544" stroke="#181A18" stroke-width="2.5" />
+        <text x="704" y="126" text-anchor="middle" font-family="Archivo Black" font-size="16">DERATED</text>
+        <text x="704" y="147" text-anchor="middle" font-family="JetBrains Mono" font-size="14">effective_kw = actual_kw</text>
+
+        <path d="M 864 128 L 940 128 L 940 184 L 135 184 L 135 126" fill="none" stroke="#181A18" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#m3)" />
+        <text x="1110" y="176" text-anchor="middle" font-family="JetBrains Mono" font-size="14">actual_kw &ge; 0.65&times;rated clears derate</text>
+      </svg>
+    </div>
+  </div>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-sage"></span>Healthy / Approved / Resolved</span>
+      <span class="legend-item"><span class="swatch bg-amber"></span>Pending / Clearing / Suspect / Derated</span>
+      <span class="legend-item"><span class="swatch bg-terracotta"></span>Active Hazard / Ghost / Expired Unactioned</span>
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>Proposed Intervention</span>
+      <span class="legend-item"><span class="swatch bg-ink"></span>Human Override</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>

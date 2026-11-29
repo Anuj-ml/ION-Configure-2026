@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>08 · Vehicle Energy Twin &amp; Manifest Closure Math</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .ec-flow {
+    display: grid;
+    grid-template-columns: 270px 330px 290px 1fr;
+    gap: 16px;
+    align-items: stretch;
+  }
+  .ec-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .math-card {
+    border: 2px solid var(--ink);
+    border-radius: 12px;
+    background: var(--paper);
+    padding: 10px 12px;
+  }
+  .math-card h3 {
+    margin: 0 0 4px;
+    font-family: 'Archivo Black', sans-serif;
+    font-size: 15px;
+  }
+  .eq {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    background: var(--stone);
+    border: 1.5px solid var(--ink);
+    border-radius: 8px;
+    padding: 6px 8px;
+    margin-top: 6px;
+    word-break: break-word;
+  }
+  .worked-box {
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    background: var(--paper);
+    box-shadow: 4px 4px 0 var(--ink);
+    padding: 16px 20px;
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    gap: 20px;
+    align-items: center;
+  }
+  .bar-wrap {
+    display: flex;
+    height: 36px;
+    border: 2px solid var(--ink);
+    border-radius: 10px;
+    overflow: hidden;
+    margin: 10px 0 8px;
+  }
+  .bar-seg {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    border-right: 2px solid var(--ink);
+  }
+  .bar-seg:last-child { border-right: none; }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1500px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>08 · Vehicle Energy Twin &amp; Manifest Closure (Stage 03)</h1>
+      <p class="caption">Replaces static dashboard range with live physics-decomposed <code>Wh/km</code>, hazard detour penalties, energy margin, breach ETA, and stops at risk.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC · SANDBOX ONLY</span>
+      <span class="badge bg-chartreuse">CONDENSE STAGE 03 &rarr; ${TOPIC_PREFIX}ion.vehicle.twins</span>
+    </div>
+  </header>
+
+  <!-- 4-COLUMN BLOCK DIAGRAM -->
+  <div class="ec-flow">
+    <!-- BLOCK 1: SOC & SOH -> USABLE KWH -->
+    <div class="panel panel-chartreuse ec-col">
+      <h2 class="panel-title">1. Usable Pack Energy</h2>
+      <div class="math-card">
+        <h3>Impedance &amp; SoH</h3>
+        <div>On accel burst (<code>&Delta;I &gt; 15 A</code>):</div>
+        <div class="eq">imp_mohm = clamp(|&Delta;V/&Delta;I|&times;1000, 65, 220)</div>
+        <div class="eq">soh_pct = clamp(96 - (imp-80)&times;0.14, 82, 97)</div>
+      </div>
+      <div class="math-card">
+        <h3>Usable kWh (40 kWh nominal)</h3>
+        <div class="eq">usable_kwh = 40.0 &times; (soh_pct/100) &times; (soc_pct/100)</div>
+      </div>
+    </div>
+
+    <!-- BLOCK 2: LIVE WH/KM COMPONENTS -->
+    <div class="panel panel-chartreuse ec-col">
+      <h2 class="panel-title">2. Live Drain (<code>live_wh_per_km</code>)</h2>
+      <div class="math-card">
+        <h3>4 Additive Components</h3>
+        <div class="eq">base_drive = 140.0 Wh/km</div>
+        <div class="eq">ac_thermal = (ac_load_kw&times;1000) / max(spd, 12)</div>
+        <div class="eq">traffic_grade = max(0,grade)&times;14 + (25 if spd&lt;18)</div>
+        <div class="eq">driver = rolling_aggr_120s &times; 48.0</div>
+      </div>
+      <div class="math-card">
+        <div>Sum produces dynamic consumption per km instead of flat <code>145 Wh/km</code>.</div>
+      </div>
+    </div>
+
+    <!-- BLOCK 3: EFFECTIVE RANGE -->
+    <div class="panel panel-amber ec-col">
+      <h2 class="panel-title">3. Dashboard vs Reality</h2>
+      <div class="math-card">
+        <h3>Dashboard (Naive) Range</h3>
+        <div class="eq">naive_range_km = (usable_kwh &times; 1000) / 145.0</div>
+      </div>
+      <div class="math-card">
+        <h3>ION Effective Range</h3>
+        <div class="eq">effective_range_km = (usable_kwh &times; 1000) / live_wh_per_km</div>
+      </div>
+      <div class="math-card">
+        <div>Also adds <code>+8.0 km</code> <code>detour_km</code> if an <code>ACTIVE</code> hazard hits next <code>5</code> route hexes (or <code>&le;3.0 km</code>).</div>
+      </div>
+    </div>
+
+    <!-- BLOCK 4: ENERGY MARGIN & STOPS AT RISK -->
+    <div class="panel panel-terracotta ec-col">
+      <h2 class="panel-title">4. Energy Margin &amp; Stops at Risk</h2>
+      <div class="math-card">
+        <h3>Manifest Closure Inequality</h3>
+        <div class="eq">required_kwh = ((rem_km + detour_km) &times; live_wh_per_km)/1000 + 3.2</div>
+        <div class="eq">manifest_deficit_kwh = usable_kwh - required_kwh</div>
+      </div>
+      <div class="math-card">
+        <h3>Shortfall, ETA &amp; Trailing Stops</h3>
+        <div class="eq">shortfall_km = max(0, rem + detour + hub_return - effective_range)</div>
+        <div class="eq">breach_eta_min = ((effective_range - hub_return) / max(avg_spd,12)) &times; 60</div>
+        <div style="margin-top: 6px;">Stops with <code>distance_km &gt; reachable</code> enter <code>stops_at_risk[]</code>; status becomes <code>DEFICIT_RISK</code>.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- WORKED REAL EXAMPLE FROM LIVE RUNNING VAN-32 -->
+  <div class="worked-box">
+    <div style="border: 2px solid var(--ink); border-radius: 14px; background: var(--terracotta); padding: 14px 16px;">
+      <div class="mono" style="font-weight: 700;">LIVE RUN EXAMPLE &middot; MUMBAI</div>
+      <div style="font-family: 'Archivo Black', sans-serif; font-size: 26px; margin: 4px 0;">VAN-32 &middot; DEFICIT_RISK</div>
+      <div style="font-size: 16px; font-weight: 700;">Dashboard: <code>84.8 km</code> vs Effective: <code>48.4 km</code> (&minus;43%)</div>
+      <div class="mono" style="margin-top: 8px;">
+        SoC <code>33.5%</code> &middot; SoH <code>91.7%</code> (<code>110.5 m&Omega;</code>)<br />
+        Usable: <code>40 &times; 0.917 &times; 0.335 = 12.29 kWh</code><br />
+        Speed: <code>38.5 km/h</code> &middot; Route left: <code>66.0 km</code> (+<code>6.5 km</code> hub)
+      </div>
+    </div>
+
+    <div>
+      <div style="font-family: 'Archivo Black', sans-serif; font-size: 18px;">Live Drain Breakdown: <code>254.1 Wh/km</code> (vs 145 Wh/km naive)</div>
+      <div class="bar-wrap">
+        <div class="bar-seg bg-stone" style="width: 55%;">Base 140.0</div>
+        <div class="bar-seg bg-amber" style="width: 27%;">A/C 67.5</div>
+        <div class="bar-seg bg-terracotta" style="width: 13%;">Traffic 33.6</div>
+        <div class="bar-seg bg-periwinkle" style="width: 5%;">13</div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 10px;">
+        <div class="math-card" style="background: var(--stone);">
+          <strong>Required Energy</strong><br />
+          <code>(66.0 &times; 254.1)/1000 + 3.2 = 19.97 kWh</code>
+        </div>
+        <div class="math-card" style="background: var(--terracotta);">
+          <strong>Energy Margin</strong><br />
+          <code>12.29 &minus; 19.97 = &minus;7.68 kWh</code>
+        </div>
+        <div class="math-card" style="background: var(--terracotta);">
+          <strong>Stops at Risk</strong><br />
+          <code>["STOP-324", "STOP-325"]</code> &rarr; Stage 5 handoff
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>Condense Twin Math</span>
+      <span class="legend-item"><span class="swatch bg-amber"></span>Range Loss / A/C Drain</span>
+      <span class="legend-item"><span class="swatch bg-terracotta"></span>Energy Deficit / Stops at Risk</span>
+      <span class="legend-item"><span class="swatch bg-periwinkle"></span>Driver Style Component (13.0 Wh/km)</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>

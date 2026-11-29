@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>01 · ION System Architecture &amp; Trust Boundary</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .arch-wrap {
+    position: relative;
+    display: grid;
+    grid-template-columns: 345px 1fr 345px;
+    gap: 20px;
+    align-items: stretch;
+  }
+  .col-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    justify-content: space-between;
+  }
+  .trust-zone {
+    border: 3px dashed var(--ink);
+    border-radius: 20px;
+    background: #EFF8BA;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .trust-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .trust-title {
+    font-family: 'Archivo Black', sans-serif;
+    font-size: 18px;
+    background: var(--chartreuse);
+    border: 2px solid var(--ink);
+    border-radius: 10px;
+    padding: 5px 12px;
+    box-shadow: 3px 3px 0 var(--ink);
+  }
+  .condense-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .stage-box {
+    border: 2px solid var(--ink);
+    border-radius: 12px;
+    background: var(--chartreuse);
+    padding: 10px 12px;
+    box-shadow: 3px 3px 0 var(--ink);
+  }
+  .stage-box h3 {
+    margin: 0 0 4px;
+    font-family: 'Archivo Black', sans-serif;
+    font-size: 15px;
+  }
+  .stage-box p {
+    margin: 0;
+    font-size: 14px;
+  }
+  .topic-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .topic-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .arrow-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    background: var(--paper);
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    padding: 3px 8px;
+    display: inline-block;
+  }
+  .loop-bar {
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    background: var(--stone);
+    padding: 14px 18px;
+    box-shadow: 4px 4px 0 var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: nowrap;
+  }
+  .loop-step {
+    border: 2px solid var(--ink);
+    border-radius: 12px;
+    padding: 8px 12px;
+    background: var(--paper);
+    font-size: 14px;
+    font-weight: 700;
+    text-align: center;
+  }
+  .loop-step.ink {
+    background: var(--ink);
+    color: var(--paper);
+  }
+  .loop-step.chart {
+    background: var(--chartreuse);
+  }
+  .loop-arrow {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 20px;
+    font-weight: 700;
+  }
+  .subhead {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    margin: 0 0 8px;
+  }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1540px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>01 · ION System Architecture &amp; Trust Boundary</h1>
+      <p class="caption">Condense owns 100% of real-time stream transforms over 9 Kafka topics; outside services run synthetic simulation, stateless WebSocket fan-out, React console, and read-only AI copilot.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC DATA · SANDBOX ONLY</span>
+      <span class="badge bg-ink">NO REAL VEHICLE CONTROL</span>
+      <span class="badge bg-chartreuse">9 / 10 TOPICS</span>
+    </div>
+  </header>
+
+  <div class="arch-wrap">
+    <!-- LEFT: OUTSIDE CONDENSE (SIMULATOR) -->
+    <div class="col-stack">
+      <div class="panel panel-stone" style="flex: 1; display: flex; flex-direction: column; justify-content: space-between;">
+        <div>
+          <p class="subhead">OUTSIDE CONDENSE · :8001</p>
+          <h2 class="panel-title">Fleet Simulator &amp; Chaos Bench</h2>
+          <p style="margin: 0 0 10px;"><code>services/simulator/main.py</code></p>
+          <ul class="kv-list">
+            <li><strong>36 EV vans</strong> (18 BLR + 18 MUM)</li>
+            <li><strong>2 Hz</strong> loop (<code>72 ev/s</code> CAN + jobs + chargers)</li>
+            <li>Cached OSRM road polylines</li>
+            <li><strong>5 Fault Injectors:</strong> 1-Car Bump, Swarm Hazard, Ghost Charger, 2 PM Cliff, Corrupt + Tunnel</li>
+            <li><strong>Compliance listener:</strong> executes <code>APPROVED</code> actions in sandbox</li>
+          </ul>
+        </div>
+        <div style="margin-top: 12px; border-top: 2px solid var(--ink); padding-top: 10px;">
+          <p class="subhead" style="margin-bottom: 6px;">PRODUCES TO 3 INPUT TOPICS →</p>
+          <div class="topic-list">
+            <span class="topic-pill">${TOPIC_PREFIX}ion.can.telemetry</span>
+            <span class="topic-pill">${TOPIC_PREFIX}ion.fleet.jobs</span>
+            <span class="topic-pill">${TOPIC_PREFIX}ion.grid.chargers</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="human-box">
+        <div style="font-family: 'Archivo Black', sans-serif; font-size: 16px;">Human Shift Dispatcher</div>
+        <div style="font-size: 14px; margin-top: 4px;">Mumbai 18-van monsoon shift · clicks <code>APPROVE</code> / <code>OVERRIDE</code>, asks ION, triggers Demo Controls.</div>
+      </div>
+    </div>
+
+    <!-- CENTER: TRUST BOUNDARY — INSIDE CONDENSE WORKSPACE -->
+    <div class="trust-zone">
+      <div class="trust-header">
+        <span class="trust-title">TRUST BOUNDARY · ON CONDENSE WORKSPACE</span>
+        <span class="badge bg-paper">condense-transforms/</span>
+      </div>
+
+      <div class="condense-grid">
+        <div class="stage-box">
+          <h3>01 Gatekeeper &amp; Watermark</h3>
+          <p>Schema (18 keys), physics bounds, GPS teleport, <code>15s</code> event-time watermark.</p>
+        </div>
+        <div class="stage-box">
+          <h3>02 H3 Swarm Consensus</h3>
+          <p>H3 res-9, <code>60s</code> window, <code>&ge;3</code> vans lock hazard + <code>places.json</code> names.</p>
+        </div>
+        <div class="stage-box">
+          <h3>03 Vehicle Energy Twin</h3>
+          <p><code>40 kWh</code> &times; SoH, live Wh/km, <code>+8 km</code> hazard detour, margin &amp; ETA.</p>
+        </div>
+        <div class="stage-box">
+          <h3>04 Charger Truth + Waves</h3>
+          <p><code>6s</code> 0A dwell &rarr; <code>SUSPECT/GHOST</code>, <code>8s</code> &lt;65% kW &rarr; <code>DERATED</code>, 60m waves.</p>
+        </div>
+      </div>
+
+      <div class="stage-box">
+        <h3>05 Multi-Stream Decision Join &amp; Ack Lifecycle</h3>
+        <p>Joins twins + hazards + chargers + acks; suppresses noise (<code>margin &gt; -1.0 kWh</code> &amp; no hazard ahead); emits <code>PROPOSED &rarr; APPROVED | OVERRIDDEN | EXPIRED_UNACTIONED &rarr; RESOLVED</code> + <code>session_totals</code>.</p>
+      </div>
+
+      <div style="border-top: 2px solid var(--ink); padding-top: 10px;">
+        <p class="subhead" style="margin-bottom: 6px;">5 CONDENSE OUTPUT TOPICS + 1 ACK INPUT →</p>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+          <span class="topic-pill dlq">${TOPIC_PREFIX}ion.dlq.malformed</span>
+          <span class="topic-pill condense">${TOPIC_PREFIX}ion.hazards.geofences</span>
+          <span class="topic-pill condense">${TOPIC_PREFIX}ion.vehicle.twins</span>
+          <span class="topic-pill condense">${TOPIC_PREFIX}ion.chargers.truth</span>
+          <span class="topic-pill condense">${TOPIC_PREFIX}ion.actions.dispatch</span>
+          <span class="topic-pill ack">${TOPIC_PREFIX}ion.actions.ack (IN)</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT: OUTSIDE CONDENSE (BRIDGE + CONSOLE + AI AGENT) -->
+    <div class="col-stack">
+      <div class="panel panel-stone">
+        <p class="subhead">OUTSIDE CONDENSE · :8000</p>
+        <h2 class="panel-title">WS Bridge (Stateless Fan-Out)</h2>
+        <p style="margin: 0 0 6px;"><code>services/ws-bridge/main.py</code></p>
+        <ul class="kv-list">
+          <li>Zero stream business logic</li>
+          <li><code>GET /api/snapshot</code> + <code>WS /ws/stream</code></li>
+          <li><code>POST /api/actions/{id}/ack</code> &rarr; <code>${TOPIC_PREFIX}ion.actions.ack</code></li>
+          <li>Live run: <code>76 ev/s</code> &middot; <code>302 ms</code> E2E</li>
+        </ul>
+      </div>
+
+      <div class="panel panel-stone">
+        <p class="subhead">OUTSIDE CONDENSE · :5173</p>
+        <h2 class="panel-title">React Dispatcher Console</h2>
+        <p style="margin: 0 0 6px;"><code>apps/web/</code> (Mumbai 18 vans)</p>
+        <ul class="kv-list">
+          <li><strong>Console:</strong> MapLibre + Deck.gl, Briefing, Fleet Board, Action Queue, Ask ION, Comms Drafts</li>
+          <li><strong>Chargers:</strong> 60m Gantt &amp; Truth Audit</li>
+          <li><strong>Van Detail:</strong> Range reality &amp; drain</li>
+          <li><strong>Under the Hood:</strong> DAG, DLQ, Agent Trace</li>
+        </ul>
+      </div>
+
+      <div class="panel panel-periwinkle">
+        <p class="subhead">OUTSIDE CONDENSE · :8002 · READ-ONLY ON OUTPUT</p>
+        <h2 class="panel-title">ION AI Agent &rarr; Groq</h2>
+        <p style="margin: 0 0 6px;"><code>services/agent/</code> (0 Kafka topics)</p>
+        <ul class="kv-list">
+          <li>Mirrors bridge snapshot + WS cache</li>
+          <li>Groq: <code>openai/gpt-oss-120b</code> &rarr; <code>qwen/qwen3.8-27b</code> &rarr; <code>RULES</code></li>
+          <li>Briefing SSE, Ask ION, Drafts (<code>en/hi/mr</code>)</li>
+          <li>Policy-gated Autopilot calls <code>/ack</code></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- CLOSED CONTROL LOOP -->
+  <div class="loop-bar">
+    <span class="subhead" style="margin: 0;">CLOSED LOOP:</span>
+    <span class="loop-step ink">Dispatcher or Policy-Gated Autopilot</span>
+    <span class="loop-arrow">&rarr;</span>
+    <span class="loop-step">POST /api/actions/{id}/ack</span>
+    <span class="loop-arrow">&rarr;</span>
+    <span class="topic-pill ack">${TOPIC_PREFIX}ion.actions.ack</span>
+    <span class="loop-arrow">&rarr;</span>
+    <span class="loop-step chart">Condense Stage 5 (APPROVED)</span>
+    <span class="loop-arrow">&rarr;</span>
+    <span class="loop-step">Simulator Complies &rarr; Stage 3 Recovers &rarr; RESOLVED</span>
+  </div>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>On Condense</span>
+      <span class="legend-item"><span class="swatch bg-stone"></span>Outside Condense</span>
+      <span class="legend-item"><span class="swatch bg-periwinkle"></span>AI Agent (Read-Only + Gated Ack)</span>
+      <span class="legend-item"><span class="swatch bg-terracotta"></span>DLQ / Hazard / Ghost</span>
+      <span class="legend-item"><span class="swatch-pill"></span>Kafka Topic</span>
+      <span class="legend-item"><span class="swatch bg-ink"></span>Human Action</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>

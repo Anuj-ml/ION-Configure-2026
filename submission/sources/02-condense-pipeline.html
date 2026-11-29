@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>02 · ION 5-Stage Condense Streaming Pipeline</title>
+<link rel="stylesheet" href="./_theme.css" />
+<style>
+  .pipe-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 14px;
+    align-items: stretch;
+  }
+  .stage-card {
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    background: var(--chartreuse);
+    box-shadow: 4px 4px 0 var(--ink);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .stage-head {
+    border-bottom: 2px solid var(--ink);
+    padding-bottom: 8px;
+  }
+  .stage-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    background: var(--ink);
+    color: var(--paper);
+    padding: 2px 8px;
+    border-radius: 6px;
+    display: inline-block;
+    margin-bottom: 6px;
+  }
+  .stage-head h2 {
+    margin: 0;
+    font-family: 'Archivo Black', sans-serif;
+    font-size: 17px;
+    line-height: 1.15;
+  }
+  .io-block {
+    background: var(--paper);
+    border: 2px solid var(--ink);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 14px;
+  }
+  .io-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--muted);
+    display: block;
+    margin-bottom: 4px;
+  }
+  .pill-sm {
+    display: inline-block;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 2px solid var(--ink);
+    background: var(--paper);
+    margin: 2px 0;
+    white-space: nowrap;
+  }
+  .pill-sm.dlq { background: var(--terracotta); }
+  .pill-sm.ack { background: var(--ink); color: var(--paper); }
+  .rules-box {
+    background: rgba(245, 244, 239, 0.72);
+    border: 2px solid var(--ink);
+    border-radius: 10px;
+    padding: 8px 10px;
+    flex: 1;
+  }
+  .rules-box ul {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    font-size: 14px;
+  }
+  .rules-box li { margin-bottom: 5px; }
+  .state-box {
+    background: var(--stone);
+    border: 2px solid var(--ink);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 14px;
+  }
+  .dlq-strip {
+    border: 2px solid var(--ink);
+    border-radius: 16px;
+    background: var(--terracotta);
+    box-shadow: 4px 4px 0 var(--ink);
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .dlq-reasons {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .reason-chip {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 700;
+    background: var(--paper);
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    padding: 5px 10px;
+  }
+</style>
+</head>
+<body>
+<div class="canvas" style="width: 1980px;">
+  <header class="header">
+    <div class="title-block">
+      <h1>02 · Condense 5-Stage Stateful Pipeline (<code>condense-transforms/pipeline.py</code>)</h1>
+      <p class="caption">All schema checks, 15s watermarking, H3 swarm consensus, EV energy twin math, charger truth audits, and dispatch decision joins execute inside Condense.</p>
+    </div>
+    <div class="badges">
+      <span class="badge bg-amber">SYNTHETIC · SANDBOX ONLY</span>
+      <span class="badge bg-chartreuse">9 OF 10 CLUSTER CAP (9/9 ION BUDGET)</span>
+    </div>
+  </header>
+
+  <div class="pipe-grid">
+    <!-- STAGE 1 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <span class="stage-num">STAGE 01</span>
+        <h2>Gatekeeper &amp; 15s Watermark</h2>
+      </div>
+      <div class="io-block">
+        <span class="io-label">IN (key: vehicle_id)</span>
+        <span class="pill-sm">${TOPIC_PREFIX}ion.can.telemetry</span>
+      </div>
+      <div class="io-block">
+        <span class="io-label">OUT</span>
+        <div>Valid &rarr; Stages 02, 03, 04</div>
+        <span class="pill-sm dlq">${TOPIC_PREFIX}ion.dlq.malformed</span>
+      </div>
+      <div class="rules-box">
+        <span class="io-label">RULES &amp; THRESHOLDS</span>
+        <ul>
+          <li><code>18</code> required CAN keys non-null</li>
+          <li><code>soc [0,100]</code>, <code>temp [-20,95]</code>, <code>spd [0,160]</code></li>
+          <li>Watermark: reject if <code>ts &lt; max_ts - 15s</code></li>
+          <li>Teleport: <code>d &gt; 15 km</code> &amp; <code>v &gt; 180 km/h</code></li>
+        </ul>
+      </div>
+      <div class="state-box">
+        <span class="io-label">STATE HELD</span>
+        <code>max_ts_by_vid</code>, <code>last_valid_by_vid</code>
+      </div>
+    </section>
+
+    <!-- STAGE 2 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <span class="stage-num">STAGE 02</span>
+        <h2>H3 Swarm Consensus</h2>
+      </div>
+      <div class="io-block">
+        <span class="io-label">IN (key: h3_index res-9)</span>
+        <div>Valid CAN + <code>places.json</code> (15/city)</div>
+      </div>
+      <div class="io-block">
+        <span class="io-label">OUT (key: h3_index)</span>
+        <span class="pill-sm">${TOPIC_PREFIX}ion.hazards.geofences</span>
+      </div>
+      <div class="rules-box">
+        <span class="io-label">RULES &amp; THRESHOLDS</span>
+        <ul>
+          <li>Anomaly: <code>z_shock_g &ge; 1.8</code> OR <code>abs_active</code> OR <code>harsh_brake</code></li>
+          <li><code>&ge;3</code> distinct vans in <code>60s</code> &rarr; <code>ACTIVE</code> (<code>180s</code> TTL); <code>&lt;3</code> &rarr; <code>PENDING</code> (<code>60s</code>)</li>
+          <li><code>4</code> clean passes (<code>z&lt;0.7, spd&gt;25</code>) &rarr; <code>CLEARING</code> (&le;15s)</li>
+        </ul>
+      </div>
+      <div class="state-box">
+        <span class="io-label">STATE HELD</span>
+        <code>shock_window</code>, <code>hazards</code>, <code>clear_streaks</code>
+      </div>
+    </section>
+
+    <!-- STAGE 3 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <span class="stage-num">STAGE 03</span>
+        <h2>Vehicle Energy Twin</h2>
+      </div>
+      <div class="io-block">
+        <span class="io-label">IN (key: vehicle_id)</span>
+        <div>Valid CAN + Hazards +</div>
+        <span class="pill-sm">${TOPIC_PREFIX}ion.fleet.jobs</span>
+      </div>
+      <div class="io-block">
+        <span class="io-label">OUT (key: vehicle_id)</span>
+        <span class="pill-sm">${TOPIC_PREFIX}ion.vehicle.twins</span>
+      </div>
+      <div class="rules-box">
+        <span class="io-label">RULES &amp; THRESHOLDS</span>
+        <ul>
+          <li><code>40 kWh &times; SoH &times; SoC</code> (SoH from <code>&Delta;V/&Delta;I</code> on <code>&Delta;I &gt; 15A</code>)</li>
+          <li><code>120s</code> rolling aggression &amp; speed</li>
+          <li><code>+8 km</code> detour if <code>ACTIVE</code> hazard in next <code>5</code> hexes (or <code>&le;3 km</code>)</li>
+          <li>Closure buffer: <code>+3.2 kWh</code> + <code>hub_return_km</code></li>
+        </ul>
+      </div>
+      <div class="state-box">
+        <span class="io-label">STATE HELD</span>
+        <code>jobs_by_vid</code>, <code>twins_by_vid</code>, <code>aggression_hist</code>, <code>speed_hist</code>
+      </div>
+    </section>
+
+    <!-- STAGE 4 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <span class="stage-num">STAGE 04</span>
+        <h2>Charger Truth + Waves</h2>
+      </div>
+      <div class="io-block">
+        <span class="io-label">IN (key: charger_id)</span>
+        <div>Valid CAN (&le;0.25 km / hex) +</div>
+        <span class="pill-sm">${TOPIC_PREFIX}ion.grid.chargers</span>
+      </div>
+      <div class="io-block">
+        <span class="io-label">OUT (key: charger_id)</span>
+        <span class="pill-sm">${TOPIC_PREFIX}ion.chargers.truth</span>
+      </div>
+      <div class="rules-box">
+        <span class="io-label">RULES &amp; THRESHOLDS</span>
+        <ul>
+          <li>Ghost: <code>spd&lt;2</code>, <code>|I|&lt;1A</code>, <code>&ge;6s</code> dwell, <code>&Delta;SOC&le;0.2%</code> (1&rarr;<code>SUSPECT</code>, &ge;2&rarr;<code>GHOST</code>)</li>
+          <li>Derate: <code>soc&lt;70%</code>, <code>actual_kw &lt; 0.65&times;rated</code> for <code>&ge;8s</code></li>
+          <li>60m waves capped <code>&le;80%</code>; <code>UNPLUG_NOW</code> if <code>soc&ge;68%</code> &amp; margin&ge;0</li>
+        </ul>
+      </div>
+      <div class="state-box">
+        <span class="io-label">STATE HELD</span>
+        <code>chargers_api</code>, <code>chargers_truth</code>, <code>dwell_tracker</code>, <code>ghost_evidence</code>, <code>derate_tracker</code>
+      </div>
+    </section>
+
+    <!-- STAGE 5 -->
+    <section class="stage-card">
+      <div class="stage-head">
+        <span class="stage-num">STAGE 05</span>
+        <h2>Multi-Stream Decision Join</h2>
+      </div>
+      <div class="io-block">
+        <span class="io-label">IN (key: action_id)</span>
+        <div>Twins + Hazards + Chargers +</div>
+        <span class="pill-sm ack">${TOPIC_PREFIX}ion.actions.ack</span>
+      </div>
+      <div class="io-block">
+        <span class="io-label">OUT (key: action_id)</span>
+        <span class="pill-sm">${TOPIC_PREFIX}ion.actions.dispatch</span>
+      </div>
+      <div class="rules-box">
+        <span class="io-label">RULES &amp; THRESHOLDS</span>
+        <ul>
+          <li>Noise gate: skip if <code>margin &gt; -1.0</code> &amp; <code>!hazard_ahead</code></li>
+          <li><code>1</code> open/van; <code>10s</code> dispatch &amp; <code>300s</code> post-close cooldown</li>
+          <li><code>&le;-2.0 kWh</code> + partner (<code>&ge;+6.0</code>) &rarr; <code>STOP_HANDOFF_AND_CHARGE</code>; else <code>PARTIAL_CHARGE</code> / <code>ADVISORY</code></li>
+          <li><code>120s</code> decision deadline &amp; <code>if_ignored</code></li>
+        </ul>
+      </div>
+      <div class="state-box">
+        <span class="io-label">STATE HELD</span>
+        <code>actions_by_id</code>, <code>last_dispatch_ms</code>, <code>last_closed_ms</code>, <code>session_totals</code>
+      </div>
+    </section>
+  </div>
+
+  <!-- DLQ BRANCH -->
+  <div class="dlq-strip">
+    <div>
+      <div style="font-family: 'Archivo Black', sans-serif; font-size: 18px;">DLQ Quarantine Branch &rarr; <span class="topic-pill">${TOPIC_PREFIX}ion.dlq.malformed</span></div>
+      <div style="font-size: 14px; margin-top: 4px;">Quarantined before Stage 02/03/04 so corrupt packets and tunnel-reconnect bursts never pollute live hazards or map positions.</div>
+    </div>
+    <div class="dlq-reasons">
+      <span class="reason-chip">BAD_JSON (main.py)</span>
+      <span class="reason-chip">BAD_SCHEMA</span>
+      <span class="reason-chip">PHYSICS_OOB</span>
+      <span class="reason-chip">GPS_TELEPORT</span>
+      <span class="reason-chip">LATE_TUNNEL_BACKFILL</span>
+    </div>
+  </div>
+
+  <footer class="footer-bar">
+    <div class="legend">
+      <span class="legend-item"><span class="swatch bg-chartreuse"></span>Condense-Owned Stage</span>
+      <span class="legend-item"><span class="swatch bg-terracotta"></span>DLQ Quarantine</span>
+      <span class="legend-item"><span class="swatch bg-ink"></span>Dispatcher / Autopilot Ack Input</span>
+      <span class="legend-item"><span class="swatch-pill"></span>Kafka Topic (keyed)</span>
+      <span class="legend-item">Timings: stamped in <code>stage_timings</code> (live run ~302 ms E2E)</span>
+    </div>
+    <div class="footer-text">ION &middot; Team Tensors &middot; Configure 2026</div>
+  </footer>
+</div>
+</body>
+</html>
