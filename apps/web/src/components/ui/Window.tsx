@@ -7,10 +7,17 @@ interface WindowProps {
   defaultCollapsed?: boolean;
   onClose?: () => void;
   headerTone?: 'ink' | 'stone' | 'chartreuse' | 'terracotta';
+  /** Title bar face: 'mono' (default) or the display face used by section headings. */
+  titleFont?: 'mono' | 'wide';
   className?: string;
   bodyClassName?: string;
   children: ReactNode;
 }
+
+const TITLE_FONT: Record<NonNullable<WindowProps['titleFont']>, string> = {
+  mono: 'font-mono text-[11px] tracking-[0.12em]',
+  wide: 'font-wide text-[8px] tracking-[0.02em]',
+};
 
 const HEADER_TONE: Record<NonNullable<WindowProps['headerTone']>, string> = {
   ink: 'bg-ink text-paper',
@@ -27,6 +34,7 @@ export function Window({
   defaultCollapsed = false,
   onClose,
   headerTone = 'ink',
+  titleFont = 'mono',
   className = '',
   bodyClassName = 'p-3.5',
   children,
@@ -42,7 +50,9 @@ export function Window({
         className={`flex items-center justify-between gap-2 border-b-2 border-ink px-3 py-2 ${HEADER_TONE[headerTone]}`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-mono text-[11px] font-semibold tracking-[0.12em] uppercase truncate">
+          <span
+            className={`${TITLE_FONT[titleFont]} font-semibold uppercase truncate`}
+          >
             :: {title}
           </span>
           {badge}

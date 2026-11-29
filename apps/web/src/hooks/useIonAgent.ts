@@ -185,13 +185,19 @@ export function useIonAgent() {
         }
       }
       fetchStatus();
-    } catch {
+    } catch (err) {
+      // A new question aborts the previous turn. That is not a service failure:
+      // drop the superseded turn instead of reporting the agent as offline.
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setAskHistory((prev) => prev.filter((t) => t.id !== turnId));
+        return;
+      }
       setAskHistory((prev) =>
         prev.map((t) =>
           t.id === turnId
             ? {
                 ...t,
-                answer: 'ION Agent service is offline at :8002. Start services/agent/main.py to query live fleet state.',
+                answer: `ION Agent service unreachable at ${AGENT_BASE}. Start services/agent/main.py to query live fleet state.`,
                 modelChip: 'RULES · LLM offline',
                 streaming: false,
               }

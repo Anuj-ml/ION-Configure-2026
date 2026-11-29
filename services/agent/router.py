@@ -10,8 +10,8 @@ import httpx
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
-PRIMARY_MODEL = "qwen/qwen3.8-27b"
-BACKUP_MODEL = "openai/gpt-oss-120b"
+PRIMARY_MODEL = "openai/gpt-oss-120b"
+BACKUP_MODEL = "qwen/qwen3.8-27b"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 SYSTEM_PROMPT = (
@@ -63,9 +63,9 @@ class AutopilotDecisionOutput(BaseModel):
 
 def chip_for_model(model: str) -> str:
     if model == PRIMARY_MODEL:
-        return "QWEN3.8-27B"
+        return "GPT-OSS-120B"
     if model == BACKUP_MODEL:
-        return "GPT-OSS-120B (FALLBACK)"
+        return "QWEN3.8-27B (FALLBACK)"
     return "RULES"
 
 
@@ -224,8 +224,9 @@ class GroqRouter:
                     break
 
             lat_ms = (time.perf_counter() - t0) * 1000.0
-            if model == PRIMARY_MODEL:
+            if model == PRIMARY_MODEL and "RateLimitError" not in (last_err or ""):
                 self._note_primary_failure()
+            if model == PRIMARY_MODEL:
                 fallback_reason = last_err or "primary error"
             self._record_trace(surface, model, lat_ms, None, [], f"failed: {last_err}")
 
@@ -315,7 +316,8 @@ class GroqRouter:
                 err_msg = f"{type(err).__name__}: {str(err)[:120]}"
                 lat_ms = (time.perf_counter() - t0) * 1000.0
                 if model == PRIMARY_MODEL:
-                    self._note_primary_failure()
+                    if "RateLimitError" not in err_msg:
+                        self._note_primary_failure()
                     fallback_reason = err_msg
                 self._record_trace(surface, model, lat_ms, total_tokens or None, tool_steps, f"failed: {err_msg}")
 

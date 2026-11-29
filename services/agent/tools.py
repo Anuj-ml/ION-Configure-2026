@@ -89,7 +89,7 @@ def get_open_actions(cache: AgentStateCache) -> list[dict[str, Any]]:
         }
         for a in snap["actions"]
         if a.get("status", "PROPOSED") in ("PROPOSED", "APPROVED")
-    ]
+    ][:12]
 
 
 def get_action(cache: AgentStateCache, action_id: str) -> dict[str, Any]:

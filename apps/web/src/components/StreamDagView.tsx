@@ -366,7 +366,7 @@ export function StreamDagView({
                 variant={agentHealth.force_primary_fail ? 'terracotta' : 'stone'}
                 size="sm"
                 onClick={() => onToggleForceFail(!agentHealth.force_primary_fail)}
-                title="Simulate HTTP 429 on primary model (qwen/qwen3.8-27b) to test fallback"
+                title="Simulate HTTP 429 on primary model (openai/gpt-oss-120b) to test fallback"
               >
                 <span>{agentHealth.force_primary_fail ? '429 FORCED (BACKUP)' : 'SIMULATE 429 FALLBACK'}</span>
               </Button>

@@ -261,7 +261,7 @@ export function VehicleTwinView({ city, twins, actions, selectedVehicleId, onSel
       <div className="flex-1 overflow-y-auto no-scrollbar pr-1 space-y-3 pb-3">
         {!twin ? (
           <div className="flex h-full items-center justify-center">
-            <p className="font-mono text-sm text-paper/75">:: select a vehicle unit</p>
+            <p className="font-mono text-sm text-ink/60">:: select a vehicle unit</p>
           </div>
         ) : (
           <>

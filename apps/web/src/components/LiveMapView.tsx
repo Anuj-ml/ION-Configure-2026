@@ -928,6 +928,7 @@ export function LiveMapView({
             <Window
               title="DEMO_CONTROLS // SANDBOX INJECTORS"
               headerTone="ink"
+              titleFont="wide"
               collapsible={false}
               onClose={() => setDemoOpen(false)}
               bodyClassName="p-3 space-y-2.5 bg-paper"
@@ -983,7 +984,7 @@ export function LiveMapView({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <span className="font-mono text-[11px] font-bold text-ink" aria-hidden="true">✦</span>
-              <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase">
+              <span className="font-wide text-[10px] font-bold">
                 SHIFT BRIEFING
               </span>
             </div>
@@ -1056,6 +1057,7 @@ export function LiveMapView({
         <Window
           title={`FLEET_BOARD (${sortedFleet.length}/18)`}
           headerTone="stone"
+          titleFont="wide"
           collapsible={false}
           className="pointer-events-auto flex-1 flex flex-col min-h-0"
           bodyClassName="p-0 flex-1 overflow-y-auto no-scrollbar divide-y divide-ink/15"
@@ -1126,6 +1128,7 @@ export function LiveMapView({
           <Window
             title="SWARM_PROOF"
             headerTone={liveHazards.length > 0 ? 'terracotta' : 'stone'}
+            titleFont="wide"
             defaultCollapsed={false}
             badge={
               <span className="rounded-[5px] border border-current px-1 py-0.5 font-mono text-[9px] font-bold tabular-nums">
@@ -1174,6 +1177,7 @@ export function LiveMapView({
           <Window
             title="CHARGER_TRUTH"
             headerTone={selectedCharger.verified_status === 'GHOST' ? 'terracotta' : 'ink'}
+            titleFont="wide"
             onClose={() => setSelectedChargerId(null)}
             collapsible={false}
             className="pointer-events-auto"
@@ -1225,6 +1229,7 @@ export function LiveMapView({
         <Window
           title="DISPATCH_OPS"
           headerTone="ink"
+          titleFont="wide"
           badge={
             <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
               <button
@@ -1535,6 +1540,7 @@ export function LiveMapView({
               <Window
                 title="ASK_ION // GROUNDED DISPATCH COPILOT"
                 headerTone="ink"
+                titleFont="wide"
                 collapsible={false}
                 onClose={() => setAskExpanded(false)}
                 bodyClassName="p-3 space-y-2.5 max-h-[250px] overflow-y-auto no-scrollbar bg-paper"

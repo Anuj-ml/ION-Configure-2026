@@ -82,6 +82,7 @@ class AgentRuntime:
         self.autopilot_enabled = False
         self.autopilot_decisions: dict[str, dict[str, Any]] = {}
         self.pre_drafts: dict[str, dict[str, Any]] = {}
+        self.last_autopilot_llm_s = 0.0
         self.activity_feed: deque[dict[str, Any]] = deque(maxlen=50)
 
     def push_activity(self, kind: str, message: str, action_id: str | None = None, vehicle_id: str | None = None, chip: str | None = None) -> dict[str, Any]:
@@ -247,23 +248,30 @@ async def evaluate_autopilot_for_action(action: dict[str, Any]) -> None:
     if aid in runtime.autopilot_decisions:
         return
 
-    prompt = (
-        "Evaluate whether this dispatch action may be auto-approved under policy.\n"
-        "Policy: Auto-approve ONLY if action_type is ADVISORY or PARTIAL_CHARGE, est_loss_inr <= 2000, "
-        "target charger is VERIFIED, and no stop handoff is involved. Otherwise ESCALATE.\n"
-        f"Action: {json.dumps(action)}\n"
-        f"Chargers: {json.dumps([{k: c[k] for k in ('charger_id', 'verified_status', 'effective_kw')} for c in cache.chargers.values()])}\n"
-        'Return JSON: {"decision": "AUTO_APPROVE|ESCALATE", "rationale": "<1 concise sentence>"}'
-    )
-    parsed, chip, _err = await router.call_structured(
-        surface="autopilot",
-        user_prompt=prompt,
-        schema_cls=AutopilotDecisionOutput,
-        timeout_s=6.0,
-        reasoning_effort="low",
-    )
-    proposed_dec = parsed.decision if parsed else None
-    proposed_rat = parsed.rationale if parsed else None
+    now_s = time.time()
+    if (now_s - runtime.last_autopilot_llm_s) >= 10.0:
+        runtime.last_autopilot_llm_s = now_s
+        prompt = (
+            "Evaluate whether this dispatch action may be auto-approved under policy.\n"
+            "Policy: Auto-approve ONLY if action_type is ADVISORY or PARTIAL_CHARGE, est_loss_inr <= 2000, "
+            "target charger is VERIFIED, and no stop handoff is involved. Otherwise ESCALATE.\n"
+            f"Action: {json.dumps(action)}\n"
+            f"Chargers: {json.dumps([{k: c[k] for k in ('charger_id', 'verified_status', 'effective_kw')} for c in cache.chargers.values()])}\n"
+            'Return JSON: {"decision": "AUTO_APPROVE|ESCALATE", "rationale": "<1 concise sentence>"}'
+        )
+        parsed, chip, _err = await router.call_structured(
+            surface="autopilot",
+            user_prompt=prompt,
+            schema_cls=AutopilotDecisionOutput,
+            timeout_s=6.0,
+            reasoning_effort="low",
+        )
+        proposed_dec = parsed.decision if parsed else None
+        proposed_rat = parsed.rationale if parsed else None
+    else:
+        chip = "RULES"
+        proposed_dec = None
+        proposed_rat = None
 
     final = enforce_autopilot_policy(action, cache.chargers, proposed_dec, proposed_rat)
     decision = final["decision"]
@@ -307,8 +315,6 @@ async def evaluate_autopilot_for_action(action: dict[str, Any]) -> None:
             message=f"Escalated to dispatcher — {rationale}",
             chip=chip,
         )
-        # Pre-generate draft in English for escalated action
-        runtime.pre_drafts[aid] = await generate_draft(action, "en")
 
 
 @asynccontextmanager
