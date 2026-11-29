@@ -5,46 +5,57 @@ import { PathLayer, ScatterplotLayer } from '@deck.gl/layers';
 import { H3HexagonLayer } from '@deck.gl/geo-layers';
 import { cellToLatLng } from 'h3-js';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertTriangle, ArrowUpRight, Minus, Plus, Search, ShieldAlert, Zap } from 'lucide-react';
-import type { ChargerTruth, CityId, DispatchAction, HazardGeofence, SessionTotals, VehicleTwin } from '../types';
-import { Barcode, Button, Chip, Sticker, Tile, Window } from './ui';
+import {
+  ArrowUpRight,
+  Minus,
+  Plus,
+  ShieldAlert,
+  Zap,
+} from 'lucide-react';
+import type {
+  AgentEvidence,
+  ChargerTruth,
+  CityId,
+  DispatchAction,
+  HazardGeofence,
+  SessionTotals,
+  VehicleTwin,
+} from '../types';
+import { Button, Sticker, Tile, Window } from './ui';
 
 const SIM_BASE = import.meta.env.VITE_SIM_URL || 'http://localhost:8001';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 const OVERRIDE_REASONS = ['Driver unavailable', 'Charger known bad', 'Customer priority', 'Other'];
 
-const CITY_CAMERA: Record<
-  CityId,
-  { center: [number, number]; bounds: [[number, number], [number, number]]; zoom: number; label: string }
-> = {
-  bengaluru: {
-    center: [77.676, 12.96],
-    bounds: [
-      [77.601, 12.911],
-      [77.751, 13.009],
-    ],
-    zoom: 12.1,
-    label: 'Bengaluru Corridor',
-  },
-  mumbai: {
-    center: [72.861, 19.063],
-    bounds: [
-      [72.816, 18.995],
-      [72.907, 19.131],
-    ],
-    zoom: 11.8,
-    label: 'Mumbai Corridor',
-  },
+const MUMBAI_CAMERA = {
+  center: [72.861, 19.063] as [number, number],
+  bounds: [
+    [72.816, 18.995],
+    [72.907, 19.131],
+  ] as [[number, number], [number, number]],
+  zoom: 11.8,
 };
 
 const CHAOS_BUTTONS = [
   { id: 'single-car-bump', label: '1-Car Bump', hint: 'A single spike is ignored.' },
   { id: 'swarm-hazard', label: 'Swarm Hazard', hint: '3 vans confirm a road hazard.' },
-  { id: 'ghost-charger', label: 'Ghost Charger', hint: 'A charger says available but is dead, and the fleet catches it.' },
-  { id: 'afternoon-charge-cliff', label: '2 PM Cliff', hint: 'A charging rush gets staggered.' },
-  { id: 'corrupt-can-and-tunnel', label: 'Corrupt + Tunnel', hint: 'Bad and late data is quarantined.' },
+  { id: 'ghost-charger', label: 'Ghost Charger', hint: 'Charger lies available; fleet catches 0 A dwell.' },
+  { id: 'afternoon-charge-cliff', label: '2 PM Cliff', hint: 'Charging rush gets staggered.' },
+  { id: 'corrupt-can-and-tunnel', label: 'Corrupt + Tunnel', hint: 'Bad & late data quarantined to DLQ.' },
 ];
+
+const URGENCY_RANK: Record<string, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  NORMAL: 2,
+};
+
+const URGENCY_TONE: Record<string, 'terracotta' | 'amber' | 'stone'> = {
+  CRITICAL: 'terracotta',
+  HIGH: 'amber',
+  NORMAL: 'stone',
+};
 
 interface LiveMapViewProps {
   city: CityId;
@@ -72,7 +83,6 @@ function formatTtl(expiresMs: number): string {
   return `TTL ${m}:${s}`;
 }
 
-/** Build curved arc points between two [lon, lat] coords, optionally segmented into dashes. */
 function buildCurvePaths(
   src: [number, number],
   dst: [number, number],
@@ -101,22 +111,22 @@ function CountdownRing({ deadlineMs, nowMs }: { deadlineMs: number; nowMs: numbe
   const totalSec = 120;
   const remSec = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
   const frac = Math.min(1, remSec / totalSec);
-  const r = 11;
+  const r = 10;
   const c = 2 * Math.PI * r;
   return (
     <div className="inline-flex items-center gap-1" title={`${remSec}s until decision expires`}>
-      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-        <circle cx="14" cy="14" r={r} fill="#F5F4EF" stroke="#181A18" strokeWidth="2" />
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r={r} fill="#F5F4EF" stroke="#181A18" strokeWidth="2" />
         <circle
-          cx="14"
-          cy="14"
+          cx="12"
+          cy="12"
           r={r - 2}
           fill="none"
           stroke={remSec <= 25 ? '#E46A4D' : '#181A18'}
-          strokeWidth="3"
+          strokeWidth="2.5"
           strokeDasharray={c}
           strokeDashoffset={c * (1 - frac)}
-          transform="rotate(-90 14 14)"
+          transform="rotate(-90 12 12)"
         />
       </svg>
       <span className="font-mono text-[10px] font-bold tabular-nums">{remSec}s</span>
@@ -140,28 +150,18 @@ export function LiveMapView({
   const interpRef = useRef<Record<string, InterpPos>>({});
   const trailsRef = useRef<Record<string, [number, number][]>>({});
 
-  const [search, setSearch] = useState('');
-  const [layers, setLayers] = useState({
-    hazards: true,
-    deficits: true,
-    chargers: true,
-    handoffs: true,
-  });
-  const [chaosOpen, setChaosOpen] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
   const [chaosBusy, setChaosBusy] = useState<string | null>(null);
   const [ackBusyId, setAckBusyId] = useState<string | null>(null);
   const [overrideMenuId, setOverrideMenuId] = useState<string | null>(null);
+  const [expandedChains, setExpandedChains] = useState<Record<string, boolean>>({});
+  const [showAllActions, setShowAllActions] = useState(false);
   const [selectedChargerId, setSelectedChargerId] = useState<string | null>(null);
-  const [swarmType, setSwarmType] = useState<'pothole' | 'waterlogging' | 'brake_zone'>(
-    city === 'mumbai' ? 'waterlogging' : 'pothole',
-  );
+  const [swarmType, setSwarmType] = useState<'waterlogging' | 'pothole' | 'brake_zone'>('waterlogging');
+  const [askInput, setAskInput] = useState('');
+  const [askNotice, setAskNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [statusMsg, setStatusMsg] = useState('');
-
-  useEffect(() => {
-    setSwarmType(city === 'mumbai' ? 'waterlogging' : 'pothole');
-    setSelectedChargerId(null);
-  }, [city]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -176,7 +176,6 @@ export function LiveMapView({
         .sort((a, b) => b.spawned_ts_ms - a.spawned_ts_ms),
     [hazards],
   );
-  // LIVE HAZARDS only counts ACTIVE / CLEARING (never PENDING or EXPIRED_UNCONFIRMED)
   const liveHazards = useMemo(
     () => allProofHazards.filter((h) => h.status === 'ACTIVE' || h.status === 'CLEARING'),
     [allProofHazards],
@@ -187,7 +186,143 @@ export function LiveMapView({
   );
   const chargerList = useMemo(() => Object.values(chargers), [chargers]);
 
-  // Track latest vehicle positions for smooth 60fps rAF interpolation + short motion trails
+  // Open actions sorted by urgency then deadline
+  const sortedActions = useMemo(() => {
+    const rankStatus = (s?: string) => (s === 'PROPOSED' ? 0 : s === 'APPROVED' ? 1 : 2);
+    return [...actions].sort((a, b) => {
+      const sa = rankStatus(a.status);
+      const sb = rankStatus(b.status);
+      if (sa !== sb) return sa - sb;
+      const ua = URGENCY_RANK[a.urgency ?? 'HIGH'] ?? 1;
+      const ub = URGENCY_RANK[b.urgency ?? 'HIGH'] ?? 1;
+      if (ua !== ub) return ua - ub;
+      const da = a.decision_deadline_ts_ms ?? a.created_ts_ms + 120_000;
+      const db = b.decision_deadline_ts_ms ?? b.created_ts_ms + 120_000;
+      return da - db;
+    });
+  }, [actions]);
+
+  const openActionVids = useMemo(
+    () =>
+      new Set(
+        actions
+          .filter((a) => !a.status || a.status === 'PROPOSED' || a.status === 'APPROVED')
+          .map((a) => a.primary_vehicle_id),
+      ),
+    [actions],
+  );
+
+  // Classify every van: NEEDS ACTION / WATCH / ON TRACK
+  const fleetCounts = useMemo(() => {
+    let needsAction = 0;
+    let watch = 0;
+    let onTrack = 0;
+    for (const t of twinList) {
+      if (openActionVids.has(t.vehicle_id) || t.manifest_deficit_kwh <= -1.0) {
+        needsAction++;
+      } else if (t.manifest_deficit_kwh < 0.0 || t.hazard_ahead) {
+        watch++;
+      } else {
+        onTrack++;
+      }
+    }
+    return { needsAction, watch, onTrack, total: twinList.length || 18 };
+  }, [twinList, openActionVids]);
+
+  // Local deterministic briefing fallback (replaced by ION Agent SSE in P1)
+  const localBriefing = useMemo(() => {
+    const proposed = sortedActions.filter((a) => !a.status || a.status === 'PROPOSED');
+    const watchVans = twinList.filter(
+      (t) => !openActionVids.has(t.vehicle_id) && t.manifest_deficit_kwh > -1.0 && t.manifest_deficit_kwh < 0.0,
+    );
+    const priorities: {
+      rank: number;
+      headline: string;
+      why: string;
+      entity: AgentEvidence;
+    }[] = [];
+
+    for (const act of proposed.slice(0, 3)) {
+      priorities.push({
+        rank: priorities.length + 1,
+        headline: `${act.primary_vehicle_id}: ${act.action_type.replaceAll('_', ' ')}`,
+        why: act.if_ignored?.text ?? act.summary,
+        entity: { type: 'van', id: act.primary_vehicle_id },
+      });
+    }
+    if (priorities.length < 3) {
+      for (const h of liveHazards.slice(0, 3 - priorities.length)) {
+        priorities.push({
+          rank: priorities.length + 1,
+          headline: `${h.place_name || h.h3_index.slice(0, 8)} · ${h.hazard_type}`,
+          why: `Confirmed by ${h.confirming_vehicles.length} vans; active geofence.`,
+          entity: { type: 'hazard', id: h.h3_index },
+        });
+      }
+    }
+    if (priorities.length < 3) {
+      for (const w of watchVans.slice(0, 3 - priorities.length)) {
+        priorities.push({
+          rank: priorities.length + 1,
+          headline: `${w.vehicle_id} on watch (${w.manifest_deficit_kwh.toFixed(1)} kWh)`,
+          why: 'Near zero margin — monitoring before dispatch.',
+          entity: { type: 'van', id: w.vehicle_id },
+        });
+      }
+    }
+
+    let tone: 'OK' | 'WATCH' | 'ACTION' = 'OK';
+    let headline = `All ${fleetCounts.total} vans on track across Mumbai.`;
+    if (proposed.length > 0) {
+      tone = 'ACTION';
+      const top = proposed[0];
+      const eta = top.if_ignored?.breach_eta_min;
+      headline = `${fleetCounts.onTrack} of ${fleetCounts.total} vans on track. ${top.primary_vehicle_id} needs action${eta ? ` (~${Math.round(eta)}m)` : ''}.`;
+    } else if (fleetCounts.watch > 0 || liveHazards.length > 0) {
+      tone = 'WATCH';
+      headline = `${fleetCounts.onTrack} of ${fleetCounts.total} vans on track; ${fleetCounts.watch || liveHazards.length} watch item${(fleetCounts.watch || liveHazards.length) === 1 ? '' : 's'}.`;
+    }
+
+    return { tone, headline, priorities };
+  }, [fleetCounts, liveHazards, openActionVids, sortedActions, twinList]);
+
+  const sortedFleet = useMemo(() => {
+    const score = (t: VehicleTwin) => {
+      if (openActionVids.has(t.vehicle_id) || t.manifest_deficit_kwh <= -1.0) return 0;
+      if (t.manifest_deficit_kwh < 0.0 || t.hazard_ahead) return 1;
+      if (t.is_charging) return 2;
+      return 3;
+    };
+    return [...twinList].sort((a, b) => {
+      const sa = score(a);
+      const sb = score(b);
+      if (sa !== sb) return sa - sb;
+      return a.manifest_deficit_kwh - b.manifest_deficit_kwh;
+    });
+  }, [twinList, openActionVids]);
+
+  const flyToEntity = (entity: AgentEvidence) => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (entity.type === 'van') {
+      const v = twins[entity.id];
+      if (v) map.flyTo({ center: [v.lon, v.lat], zoom: 14.3, duration: 700 });
+    } else if (entity.type === 'hazard') {
+      const h = hazards[entity.id] ?? Object.values(hazards).find((x) => x.hazard_id === entity.id);
+      if (h) {
+        const [lat, lon] = cellToLatLng(h.h3_index);
+        map.flyTo({ center: [lon, lat], zoom: 14.5, duration: 700 });
+      }
+    } else if (entity.type === 'charger') {
+      const c = chargers[entity.id];
+      if (c) {
+        setSelectedChargerId(c.charger_id);
+        map.flyTo({ center: [c.lon, c.lat], zoom: 14.5, duration: 700 });
+      }
+    }
+  };
+
+  // Track vehicle interpolation & short motion trails
   useEffect(() => {
     const now = performance.now();
     const map = interpRef.current;
@@ -230,11 +365,10 @@ export function LiveMapView({
     }
   }, [twinList, twins]);
 
-  const fitCityCorridor = (map: maplibregl.Map, targetCity: CityId, duration = 900) => {
-    const cam = CITY_CAMERA[targetCity];
-    map.fitBounds(cam.bounds, {
-      padding: { top: 88, bottom: 108, left: 376, right: 380 },
-      pitch: 42,
+  const fitCorridor = (map: maplibregl.Map, duration = 800) => {
+    map.fitBounds(MUMBAI_CAMERA.bounds, {
+      padding: { top: 82, bottom: 72, left: 396, right: 382 },
+      pitch: 40,
       bearing: -10,
       duration,
     });
@@ -243,13 +377,12 @@ export function LiveMapView({
   // Initialize CARTO Dark Matter MapLibre + deck.gl overlay once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
-    const cam = CITY_CAMERA[city];
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: MAP_STYLE,
-      center: cam.center,
-      zoom: cam.zoom,
-      pitch: 42,
+      center: MUMBAI_CAMERA.center,
+      zoom: MUMBAI_CAMERA.zoom,
+      pitch: 40,
       bearing: -10,
       maxPitch: 65,
       attributionControl: { compact: true },
@@ -259,7 +392,6 @@ export function LiveMapView({
       const style = map.getStyle();
       for (const layer of style?.layers || []) {
         const lid = layer.id.toLowerCase();
-        // Hide POI labels and minor place labels; keep major roads & attribution
         if (
           lid.includes('poi') ||
           lid.includes('place_suburb') ||
@@ -281,7 +413,6 @@ export function LiveMapView({
           map.setPaintProperty(layer.id, 'fill-color', '#181B19');
         }
       }
-      // Subtle 3D building extrusion on CARTO vector source if present
       if (style?.sources?.carto && !map.getLayer('ion-buildings-3d')) {
         try {
           map.addLayer({
@@ -298,10 +429,10 @@ export function LiveMapView({
             },
           });
         } catch {
-          /* ignore if building source-layer differs */
+          /* ignore */
         }
       }
-      fitCityCorridor(map, city, 0);
+      fitCorridor(map, 0);
     });
 
     const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
@@ -316,60 +447,50 @@ export function LiveMapView({
       mapRef.current = null;
       overlayRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Smooth camera transition on city switch (fit corridor bounds so all 18 vans show)
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    trailsRef.current = {};
-    fitCityCorridor(map, city, 950);
-  }, [city]);
-
-  // 60fps deck.gl render loop (vans + trails + H3 hazards + proposed/approved arcs)
+  // 60fps deck.gl render loop (vans + pulsing action rings + trails + H3 hazards + arcs)
   useEffect(() => {
     let rafId = 0;
     const renderFrame = () => {
       const overlay = overlayRef.current;
       if (overlay) {
         const now = performance.now();
-        const q = search.trim().toLowerCase();
-        const vansData = Object.values(interpRef.current)
-          .map((item) => {
-            const p = Math.min(1, (now - item.t0) / 480);
-            const lon = item.fromLon + (item.toLon - item.fromLon) * p;
-            const lat = item.fromLat + (item.toLat - item.fromLat) * p;
-            return { ...item.twin, lon, lat };
-          })
-          .filter((v) => !q || v.vehicle_id.toLowerCase().includes(q));
+        const pulse = (Math.sin(now / 260) + 1) * 0.5;
+        const vansData = Object.values(interpRef.current).map((item) => {
+          const p = Math.min(1, (now - item.t0) / 480);
+          const lon = item.fromLon + (item.toLon - item.fromLon) * p;
+          const lat = item.fromLat + (item.toLat - item.fromLat) * p;
+          return { ...item.twin, lon, lat };
+        });
 
         const partnerIds = new Set(actions.slice(0, 5).map((a) => a.partner_vehicle_id).filter(Boolean));
+        const actionVans = vansData.filter(
+          (v) => openActionVids.has(v.vehicle_id) || v.manifest_deficit_kwh <= -1.0,
+        );
 
         const proposedSegments: { path: [number, number][] }[] = [];
         const approvedPaths: { path: [number, number][] }[] = [];
-        if (layers.handoffs) {
-          for (const act of actions.slice(0, 8)) {
-            if (act.status === 'OVERRIDDEN' || act.status === 'EXPIRED_UNACTIONED') continue;
-            if (Date.now() - act.created_ts_ms > 240_000) continue;
-            const pv = twins[act.primary_vehicle_id];
-            if (!pv) continue;
-            const isSolid = act.status === 'APPROVED' || act.status === 'RESOLVED';
-            const pairs: [[number, number], [number, number]][] = [];
-            if (act.partner_vehicle_id && twins[act.partner_vehicle_id]) {
-              const partner = twins[act.partner_vehicle_id];
-              pairs.push([[pv.lon, pv.lat], [partner.lon, partner.lat]]);
-            }
-            if (act.target_charger_id && chargers[act.target_charger_id]) {
-              const ch = chargers[act.target_charger_id];
-              pairs.push([[pv.lon, pv.lat], [ch.lon, ch.lat]]);
-            }
-            for (const [s, d] of pairs) {
-              const curves = buildCurvePaths(s, d, !isSolid);
-              for (const c of curves) {
-                if (isSolid) approvedPaths.push({ path: c });
-                else proposedSegments.push({ path: c });
-              }
+        for (const act of actions.slice(0, 8)) {
+          if (act.status === 'OVERRIDDEN' || act.status === 'EXPIRED_UNACTIONED') continue;
+          if (Date.now() - act.created_ts_ms > 240_000) continue;
+          const pv = twins[act.primary_vehicle_id];
+          if (!pv) continue;
+          const isSolid = act.status === 'APPROVED' || act.status === 'RESOLVED';
+          const pairs: [[number, number], [number, number]][] = [];
+          if (act.partner_vehicle_id && twins[act.partner_vehicle_id]) {
+            const partner = twins[act.partner_vehicle_id];
+            pairs.push([[pv.lon, pv.lat], [partner.lon, partner.lat]]);
+          }
+          if (act.target_charger_id && chargers[act.target_charger_id]) {
+            const ch = chargers[act.target_charger_id];
+            pairs.push([[pv.lon, pv.lat], [ch.lon, ch.lat]]);
+          }
+          for (const [s, d] of pairs) {
+            const curves = buildCurvePaths(s, d, !isSolid);
+            for (const c of curves) {
+              if (isSolid) approvedPaths.push({ path: c });
+              else proposedSegments.push({ path: c });
             }
           }
         }
@@ -377,7 +498,7 @@ export function LiveMapView({
         const trailData = vansData
           .map((v) => ({
             id: v.vehicle_id,
-            status: v.status,
+            urgent: openActionVids.has(v.vehicle_id) || v.manifest_deficit_kwh <= -1.0,
             path: [...(trailsRef.current[v.vehicle_id] ?? []), [v.lon, v.lat] as [number, number]],
           }))
           .filter((t) => t.path.length >= 2);
@@ -386,101 +507,112 @@ export function LiveMapView({
         const activeHexes = mapHazards.filter((h) => h.status !== 'PENDING');
 
         const deckLayers = [
-          layers.hazards &&
-            new H3HexagonLayer<HazardGeofence>({
-              id: 'ion-h3-pending',
-              data: pendingHexes,
-              pickable: true,
-              wireframe: true,
-              filled: true,
-              extruded: false,
-              getHexagon: (d) => d.h3_index,
-              getFillColor: [141, 132, 242, 40],
-              getLineColor: [242, 181, 68, 255],
-              lineWidthMinPixels: 2.5,
-            }),
-          layers.hazards &&
-            new H3HexagonLayer<HazardGeofence>({
-              id: 'ion-h3-hazards',
-              data: activeHexes,
-              pickable: true,
-              wireframe: true,
-              filled: true,
-              extruded: true,
-              getHexagon: (d) => d.h3_index,
-              getFillColor: (d) => (d.status === 'CLEARING' ? [228, 106, 77, 90] : [228, 106, 77, 165]),
-              getLineColor: [24, 26, 24, 255],
-              getElevation: (d) => (d.status === 'CLEARING' ? 75 : 165),
-              lineWidthMinPixels: 2,
-            }),
+          new H3HexagonLayer<HazardGeofence>({
+            id: 'ion-h3-pending',
+            data: pendingHexes,
+            pickable: true,
+            wireframe: true,
+            filled: true,
+            extruded: false,
+            getHexagon: (d) => d.h3_index,
+            getFillColor: [141, 132, 242, 40],
+            getLineColor: [242, 181, 68, 255],
+            lineWidthMinPixels: 2.5,
+          }),
+          new H3HexagonLayer<HazardGeofence>({
+            id: 'ion-h3-hazards',
+            data: activeHexes,
+            pickable: true,
+            wireframe: true,
+            filled: true,
+            extruded: true,
+            getHexagon: (d) => d.h3_index,
+            getFillColor: (d) => (d.status === 'CLEARING' ? [228, 106, 77, 90] : [228, 106, 77, 165]),
+            getLineColor: [24, 26, 24, 255],
+            getElevation: (d) => (d.status === 'CLEARING' ? 75 : 165),
+            lineWidthMinPixels: 2,
+          }),
           new PathLayer({
             id: 'ion-van-trails',
             data: trailData,
             getPath: (d: { path: [number, number][] }) => d.path,
-            getColor: (d: { status: VehicleTwin['status'] }) =>
-              d.status === 'DEFICIT_RISK' ? [228, 106, 77, 180] : [245, 244, 239, 110],
-            getWidth: 3,
-            widthMinPixels: 2.5,
+            getColor: (d: { urgent: boolean }) => (d.urgent ? [228, 106, 77, 220] : [245, 244, 239, 75]),
+            getWidth: (d: { urgent: boolean }) => (d.urgent ? 4 : 2),
+            widthMinPixels: 2,
             capRounded: true,
             jointRounded: true,
           }),
-          layers.handoffs &&
-            new PathLayer({
-              id: 'ion-arcs-proposed',
-              data: proposedSegments,
-              getPath: (d: { path: [number, number][] }) => d.path,
-              getColor: [141, 132, 242, 165],
-              getWidth: 3,
-              widthMinPixels: 2.5,
-              capRounded: true,
-            }),
-          layers.handoffs &&
-            new PathLayer({
-              id: 'ion-arcs-approved',
-              data: approvedPaths,
-              getPath: (d: { path: [number, number][] }) => d.path,
-              getColor: [220, 243, 118, 255],
-              getWidth: 4.5,
-              widthMinPixels: 4,
-              capRounded: true,
-            }),
-          // Status-colored outer ring
+          new PathLayer({
+            id: 'ion-arcs-proposed',
+            data: proposedSegments,
+            getPath: (d: { path: [number, number][] }) => d.path,
+            getColor: [141, 132, 242, 185],
+            getWidth: 3,
+            widthMinPixels: 2.5,
+            capRounded: true,
+          }),
+          new PathLayer({
+            id: 'ion-arcs-approved',
+            data: approvedPaths,
+            getPath: (d: { path: [number, number][] }) => d.path,
+            getColor: [220, 243, 118, 255],
+            getWidth: 4.5,
+            widthMinPixels: 4,
+            capRounded: true,
+          }),
+          // Pulsing halo for vans needing action
+          new ScatterplotLayer<VehicleTwin>({
+            id: 'ion-vans-pulse',
+            data: actionVans,
+            radiusUnits: 'pixels',
+            stroked: true,
+            filled: false,
+            lineWidthMinPixels: 2.5,
+            getPosition: (d) => [d.lon, d.lat],
+            getRadius: 14 + pulse * 10,
+            getLineColor: [228, 106, 77, Math.round(230 - pulse * 140)],
+          }),
+          // Status-colored outer ring (dim nominal vans so action vans stand out)
           new ScatterplotLayer<VehicleTwin>({
             id: 'ion-vans-ring',
             data: vansData,
             radiusUnits: 'meters',
-            radiusMinPixels: 11,
+            radiusMinPixels: 9,
             stroked: true,
             filled: true,
             lineWidthMinPixels: 2,
             getPosition: (d) => [d.lon, d.lat],
-            getRadius: 78,
+            getRadius: (d) => (openActionVids.has(d.vehicle_id) || d.manifest_deficit_kwh <= -1.0 ? 96 : 64),
             getLineColor: [24, 26, 24, 255],
             getFillColor: (d) => {
-              if (d.status === 'DEFICIT_RISK' && layers.deficits) return [228, 106, 77, 255];
-              if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 255];
-              if (d.is_charging) return [220, 243, 118, 255];
-              return [110, 158, 117, 255];
+              if (openActionVids.has(d.vehicle_id) || d.manifest_deficit_kwh <= -1.0) return [228, 106, 77, 255];
+              if (d.manifest_deficit_kwh < 0) return [242, 181, 68, 235];
+              if (partnerIds.has(d.vehicle_id)) return [141, 132, 242, 240];
+              if (d.is_charging) return [220, 243, 118, 240];
+              return [110, 158, 117, 150];
             },
           }),
-          // Paper dot core with ink outline (>= 14px total marker)
+          // Paper dot core
           new ScatterplotLayer<VehicleTwin>({
             id: 'ion-vans-core',
             data: vansData,
             pickable: true,
             radiusUnits: 'meters',
-            radiusMinPixels: 7,
+            radiusMinPixels: 5.5,
             stroked: true,
-            lineWidthMinPixels: 2,
+            lineWidthMinPixels: 1.5,
             getPosition: (d) => [d.lon, d.lat],
-            getRadius: 48,
+            getRadius: 42,
             getLineColor: [24, 26, 24, 255],
-            getFillColor: [245, 244, 239, 255],
+            getFillColor: (d) =>
+              openActionVids.has(d.vehicle_id) || d.manifest_deficit_kwh <= -1.0
+                ? [245, 244, 239, 255]
+                : [245, 244, 239, 175],
             onClick: (info) => {
               if (info.object) onSelectVehicle(info.object.vehicle_id);
             },
           }),
-        ].filter(Boolean);
+        ];
 
         overlay.setProps({ layers: deckLayers });
       }
@@ -488,93 +620,88 @@ export function LiveMapView({
     };
     rafId = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(rafId);
-  }, [actions, chargers, layers, mapHazards, onSelectVehicle, search, twins]);
+  }, [actions, chargers, mapHazards, onSelectVehicle, openActionVids, twins]);
 
-  // Square paper-label badge caps for chargers & H3 hazard TTL / pending pills
+  // DOM Markers: Charger pins, Hazard labels (name + type + TTL), and Action-van labels
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
 
-    if (layers.chargers) {
-      for (const ch of chargerList) {
-        const el = document.createElement('button');
-        el.type = 'button';
-        el.className = 'flex flex-col items-center pointer-events-auto select-none cursor-pointer focus:outline-none';
-        const isGhost = ch.verified_status === 'GHOST';
-        const badgeColor =
-          isGhost
-            ? 'bg-terracotta text-ink'
-            : ch.verified_status === 'DERATED'
-              ? 'bg-amber text-ink'
-              : ch.verified_status === 'SUSPECT'
-                ? 'bg-periwinkle text-ink'
-                : 'bg-sage text-ink';
-        const label =
-          isGhost
-            ? `<span class="line-through opacity-75">API: AVAIL</span> · GHOST`
-            : ch.verified_status === 'DERATED'
-              ? `${Math.round(ch.effective_kw)}kW DERATED`
-              : `${Math.round(ch.effective_kw)} kW ✓`;
+    for (const ch of chargerList) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'flex flex-col items-center pointer-events-auto select-none cursor-pointer focus:outline-none';
+      const isGhost = ch.verified_status === 'GHOST';
+      const badgeColor =
+        isGhost
+          ? 'bg-terracotta text-ink'
+          : ch.verified_status === 'DERATED'
+            ? 'bg-amber text-ink'
+            : ch.verified_status === 'SUSPECT'
+              ? 'bg-periwinkle text-ink'
+              : 'bg-sage text-ink';
+      const label =
+        isGhost
+          ? `<span class="line-through opacity-75">API: AVAIL</span> · GHOST`
+          : ch.verified_status === 'DERATED'
+            ? `${Math.round(ch.effective_kw)}kW DERATED`
+            : `${Math.round(ch.effective_kw)} kW ✓`;
 
+      el.innerHTML = `
+        <div class="px-2 py-0.5 rounded-[7px] text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18] ${badgeColor}">${label}</div>
+        <div class="w-0.5 h-3 bg-paper"></div>
+        <div class="w-2 h-2 rounded-[2px] bg-paper border-2 border-ink"></div>
+      `;
+      el.title = `${ch.name} (${ch.verified_status}) — click for fleet truth evidence`;
+      el.onclick = () => setSelectedChargerId(ch.charger_id);
+      markersRef.current.push(
+        new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([ch.lon, ch.lat]).addTo(map),
+      );
+    }
+
+    for (const haz of mapHazards) {
+      const [lat, lon] = cellToLatLng(haz.h3_index);
+      const el = document.createElement('div');
+      el.className = 'flex flex-col items-center pointer-events-none select-none';
+      const namePart = haz.place_name ? `${haz.place_name} · ` : '';
+      if (haz.status === 'PENDING') {
+        const cnt = haz.confirming_count ?? haz.confirming_vehicles.length;
         el.innerHTML = `
-          <div class="px-2 py-1 rounded-[8px] text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18] ${badgeColor}">${label}</div>
-          <div class="w-0.5 h-4 bg-paper"></div>
-          <div class="w-2.5 h-2.5 rounded-[3px] bg-paper border-2 border-ink"></div>
+          <div class="px-2 py-0.5 rounded-[7px] bg-amber text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${namePart}${cnt}/3 PENDING</div>
+          <div class="w-0.5 h-3 bg-amber"></div>
+          <div class="w-2 h-2 rounded-[2px] bg-amber border-2 border-ink"></div>
         `;
-        el.title = `${ch.name} (${ch.verified_status}) — click for fleet truth evidence`;
-        el.onclick = () => setSelectedChargerId(ch.charger_id);
-        const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
-          .setLngLat([ch.lon, ch.lat])
-          .addTo(map);
-        markersRef.current.push(marker);
+      } else {
+        el.innerHTML = `
+          <div class="px-2 py-0.5 rounded-[7px] bg-paper text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${namePart}${haz.hazard_type} · ${formatTtl(haz.expires_ts_ms)}</div>
+          <div class="w-0.5 h-5 bg-terracotta"></div>
+          <div class="w-2.5 h-2.5 rounded-[2px] bg-terracotta border-2 border-ink"></div>
+        `;
       }
+      markersRef.current.push(
+        new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([lon, lat]).addTo(map),
+      );
     }
 
-    if (layers.hazards) {
-      for (const haz of mapHazards) {
-        const [lat, lon] = cellToLatLng(haz.h3_index);
-        const el = document.createElement('div');
-        el.className = 'flex flex-col items-center pointer-events-none select-none';
-        if (haz.status === 'PENDING') {
-          const cnt = haz.confirming_count ?? haz.confirming_vehicles.length;
-          el.innerHTML = `
-            <div class="px-2 py-0.5 rounded-[8px] bg-amber text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${cnt}/3 PENDING</div>
-            <div class="w-0.5 h-4 bg-amber"></div>
-            <div class="w-2.5 h-2.5 rounded-[3px] bg-amber border-2 border-ink"></div>
-          `;
-        } else {
-          const title = haz.place_name ? `${haz.place_name} · ` : '';
-          el.innerHTML = `
-            <div class="px-2 py-0.5 rounded-[8px] bg-paper text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18]">${title}${formatTtl(haz.expires_ts_ms)}</div>
-            <div class="w-0.5 h-6 bg-terracotta"></div>
-            <div class="w-2.5 h-2.5 rounded-[3px] bg-terracotta border-2 border-ink"></div>
-          `;
-        }
-        const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
-          .setLngLat([lon, lat])
-          .addTo(map);
-        markersRef.current.push(marker);
-      }
+    // Label vans needing action directly on the map
+    for (const v of twinList) {
+      if (!openActionVids.has(v.vehicle_id) && v.manifest_deficit_kwh > -1.0) continue;
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'pointer-events-auto cursor-pointer select-none -translate-y-4';
+      el.innerHTML = `
+        <div class="px-1.5 py-0.5 rounded-[6px] bg-terracotta text-ink text-[10px] font-mono font-bold border-2 border-ink shadow-[2px_2px_0_#181A18] animate-pulse">
+          ${v.vehicle_id} · ${v.manifest_deficit_kwh.toFixed(1)}kWh
+        </div>
+      `;
+      el.onclick = () => onSelectVehicle(v.vehicle_id);
+      markersRef.current.push(
+        new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([v.lon, v.lat]).addTo(map),
+      );
     }
-  }, [chargerList, layers.chargers, layers.hazards, mapHazards, nowMs]);
-
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = search.trim().toLowerCase();
-    if (!q || !mapRef.current) return;
-    const hitVan = twinList.find((v) => v.vehicle_id.toLowerCase().includes(q));
-    if (hitVan) {
-      mapRef.current.flyTo({ center: [hitVan.lon, hitVan.lat], zoom: 14.5, duration: 750 });
-      return;
-    }
-    const hitHaz = mapHazards.find((h) => h.h3_index.toLowerCase().includes(q));
-    if (hitHaz) {
-      const [lat, lon] = cellToLatLng(hitHaz.h3_index);
-      mapRef.current.flyTo({ center: [lon, lat], zoom: 14.8, duration: 750 });
-    }
-  };
+  }, [chargerList, mapHazards, nowMs, onSelectVehicle, openActionVids, twinList]);
 
   const triggerChaos = async (id: string, label: string) => {
     setChaosBusy(id);
@@ -600,9 +727,9 @@ export function LiveMapView({
       await fetch(`${API_BASE}/api/actions/${actionId}/ack`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision, reason: reason ?? null }),
+        body: JSON.stringify({ decision, reason: reason ?? null, decided_by: 'dispatcher' }),
       });
-      setStatusMsg(`Action ${actionId} -> ${decision} via ion.actions.ack`);
+      setStatusMsg(`Action ${actionId} -> ${decision}`);
     } catch {
       setStatusMsg(`ws-bridge unreachable at ${API_BASE}`);
     } finally {
@@ -610,345 +737,342 @@ export function LiveMapView({
     }
   };
 
-  const deficitCount = twinList.filter((v) => v.status === 'DEFICIT_RISK').length;
-  const visibleActions = actions.slice(0, 5);
   const atRiskInr =
     sessionTotals.cost_of_inaction_inr +
     actions
       .filter((a) => !a.status || a.status === 'PROPOSED')
       .reduce((s, a) => s + a.est_cost_avoided_inr, 0);
   const selectedCharger = selectedChargerId ? chargers[selectedChargerId] : null;
+  const visibleActions = showAllActions ? sortedActions : sortedActions.slice(0, 3);
+  const hiddenActionCount = Math.max(0, sortedActions.length - 3);
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-night">
       {/* Night City MapLibre Canvas */}
-      <div ref={containerRef} className="h-full w-full" aria-label="Live fleet 3D map" />
+      <div ref={containerRef} className="h-full w-full" aria-label="Mumbai fleet dispatch map" />
 
-      {/* Top-Right Map Zoom + Fit Controls */}
-      <Tile
-        tone="paper"
-        shadowOn="night"
-        className="fixed right-4 top-[72px] z-20 flex items-center gap-0.5 rounded-[12px] p-1"
-      >
-        <button
-          type="button"
-          aria-label="Zoom out"
-          onClick={() => mapRef.current?.zoomOut()}
-          className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
+      {/* Top-Right Totals Strip + Map Controls + DEMO CONTROLS Drawer Toggle */}
+      <div className="pointer-events-none fixed right-4 top-[62px] z-20 flex flex-wrap items-center justify-end gap-2">
+        <Tile
+          tone="paper"
+          shadowOn="night"
+          className="pointer-events-auto hidden lg:flex items-center gap-3 px-3 py-1.5"
         >
-          <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          aria-label="Zoom in"
-          onClick={() => mapRef.current?.zoomIn()}
-          className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          aria-label="Fit corridor bounds"
-          title="Fit all 18 vans in corridor"
-          onClick={() => mapRef.current && fitCityCorridor(mapRef.current, city, 650)}
-          className="flex min-h-[28px] min-w-[28px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
-        >
-          <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-            <path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3" />
-          </svg>
-        </button>
-      </Tile>
-
-      {/* Top-Right Session Totals Strip (F1 + F3) */}
-      <Tile
-        tone="paper"
-        shadowOn="night"
-        className="fixed right-[118px] top-[72px] z-20 hidden lg:flex items-center gap-3 px-3 py-1.5"
-      >
-        <div className="flex flex-col">
-          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">₹ AVOIDED</span>
-          <span className="font-mono text-[12px] font-bold text-sage-ink tabular-nums">
-            ₹{sessionTotals.realized_inr}
-          </span>
-        </div>
-        <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
-        <div className="flex flex-col">
-          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">₹ AT RISK</span>
-          <span className="font-mono text-[12px] font-bold text-terracotta-ink tabular-nums">
-            ₹{atRiskInr}
-          </span>
-        </div>
-        <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
-        <div className="flex flex-col">
-          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">SLA SAVED</span>
-          <span className="font-mono text-[12px] font-bold text-ink tabular-nums">
-            {sessionTotals.sla_min_saved}m
-          </span>
-        </div>
-        <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
-        <div className="flex flex-col">
-          <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">WASTED TRIPS AVOIDED</span>
-          <span className="font-mono text-[12px] font-bold text-ink tabular-nums">
-            {sessionTotals.wasted_trips_avoided}
-          </span>
-        </div>
-      </Tile>
-
-      {/* Left Paper Label Stack + SWARM_PROOF Window */}
-      <section
-        aria-label="Fleet pulse overview"
-        className="pointer-events-none fixed left-[84px] top-[72px] bottom-4 z-20 flex w-[288px] flex-col gap-2.5 overflow-y-auto no-scrollbar pr-1"
-      >
-        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3.5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h1 className="font-display text-[24px] leading-none text-ink uppercase">
-                Fleet Pulse
-              </h1>
-              <p className="mt-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
-                :: {CITY_CAMERA[city].label}
-              </p>
-            </div>
-            <Sticker tone="chartreuse" tilt={3}>
-              LIVE
-            </Sticker>
+          <div className="flex flex-col" title="Realized savings today from approved & resolved interventions">
+            <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">SAVED TODAY</span>
+            <span className="font-mono text-[12px] font-bold text-sage-ink tabular-nums">
+              ₹{sessionTotals.realized_inr}
+            </span>
           </div>
-
-          <form onSubmit={handleSearchSubmit} className="mt-2.5">
-            <label htmlFor="ion-map-search" className="visually-hidden">
-              Search vehicle ID or H3 hex
-            </label>
-            <div className="ion-stone flex items-center gap-2 px-2.5 py-1">
-              <Search className="h-3.5 w-3.5 text-ink" aria-hidden="true" />
-              <input
-                id="ion-map-search"
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="SEARCH VAN OR HEX"
-                className="w-full bg-transparent font-mono text-[11px] font-semibold uppercase tracking-wider text-ink placeholder:text-muted focus:outline-none"
-              />
-            </div>
-          </form>
-        </Tile>
-
-        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3">
-          <p className="font-mono text-[10px] font-bold tracking-[0.12em] text-muted uppercase">
-            :: ACTIVE LAYERS
-          </p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {(
-              [
-                { key: 'hazards', label: 'HAZARDS', tone: 'terracotta' },
-                { key: 'deficits', label: 'DEFICITS', tone: 'chartreuse' },
-                { key: 'chargers', label: 'CHARGERS', tone: 'sage' },
-                { key: 'handoffs', label: 'HANDOFFS', tone: 'periwinkle' },
-              ] as const
-            ).map((chip) => (
-              <Chip
-                key={chip.key}
-                interactive
-                tone={chip.tone}
-                active={layers[chip.key]}
-                onClick={() => setLayers((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))}
-              >
-                {chip.label}
-              </Chip>
-            ))}
+          <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
+          <div className="flex flex-col" title="Estimated SLA & tow loss if open actions are ignored">
+            <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">AT RISK</span>
+            <span className="font-mono text-[12px] font-bold text-terracotta-ink tabular-nums">
+              ₹{atRiskInr}
+            </span>
+          </div>
+          <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
+          <div className="flex flex-col" title="Total customer delivery SLA minutes preserved today">
+            <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">SLA MIN SAVED</span>
+            <span className="font-mono text-[12px] font-bold text-ink tabular-nums">
+              {sessionTotals.sla_min_saved}m
+            </span>
+          </div>
+          <span className="h-5 w-[1.5px] bg-ink/20" aria-hidden="true" />
+          <div className="flex flex-col" title="Dead/ghost chargers caught by fleet probes before a van drove there">
+            <span className="font-mono text-[8px] font-bold tracking-wider text-muted uppercase">BAD-CHARGER TRIPS AVOIDED</span>
+            <span className="font-mono text-[12px] font-bold text-ink tabular-nums">
+              {sessionTotals.wasted_trips_avoided}
+            </span>
           </div>
         </Tile>
 
-        <div className="pointer-events-auto grid grid-cols-2 gap-2.5">
-          <Tile tone="paper" shadowOn="night" className="p-3">
-            <span className="font-mono text-[10px] font-bold tracking-[0.1em] text-muted uppercase">
-              :: ACTIVE VANS
-            </span>
-            <p className="mt-1 font-display text-[26px] leading-none text-ink tabular-nums">
-              {twinList.length || 18}
-            </p>
-            <span className="mt-1 inline-block font-mono text-[10px] font-semibold text-muted tabular-nums">
-              {deficitCount} deficit risk
-            </span>
-          </Tile>
-          <Tile tone="paper" shadowOn="night" className="p-3">
-            <span className="font-mono text-[10px] font-bold tracking-[0.1em] text-muted uppercase">
-              :: LIVE HAZARDS
-            </span>
-            <p
-              className={`mt-1 font-display text-[26px] leading-none tabular-nums ${
-                liveHazards.length > 0 ? 'text-terracotta-ink' : 'text-ink'
-              }`}
-            >
-              {liveHazards.length}
-            </p>
-            <span className="mt-1 inline-block font-mono text-[10px] font-semibold text-muted">
-              H3 res-9 (3/3)
-            </span>
-          </Tile>
-        </div>
+        <Tile
+          tone="paper"
+          shadowOn="night"
+          className="pointer-events-auto flex items-center gap-0.5 rounded-[12px] p-1"
+        >
+          <button
+            type="button"
+            aria-label="Zoom out"
+            onClick={() => mapRef.current?.zoomOut()}
+            className="flex min-h-[26px] min-w-[26px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
+          >
+            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom in"
+            onClick={() => mapRef.current?.zoomIn()}
+            className="flex min-h-[26px] min-w-[26px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Fit corridor bounds"
+            title="Fit all 18 Mumbai vans"
+            onClick={() => mapRef.current && fitCorridor(mapRef.current, 650)}
+            className="flex min-h-[26px] min-w-[26px] items-center justify-center rounded-[8px] text-ink hover:bg-stone cursor-pointer"
+          >
+            <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+              <path d="M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3" />
+            </svg>
+          </button>
+        </Tile>
 
-        {/* SWARM_PROOF Window (F2) */}
-        <Window
-          title="SWARM_PROOF"
-          headerTone={liveHazards.length > 0 ? 'terracotta' : 'stone'}
-          badge={
-            <span className="rounded-[6px] border border-current px-1.5 py-0.5 font-mono text-[9px] font-bold tabular-nums">
-              {allProofHazards.length}
-            </span>
-          }
+        <Button
+          variant={demoOpen ? 'ink' : 'stone'}
+          size="sm"
+          shadowOn="night"
+          aria-expanded={demoOpen}
+          onClick={() => setDemoOpen((o) => !o)}
           className="pointer-events-auto"
-          bodyClassName="p-2.5 space-y-2 max-h-[250px] overflow-y-auto no-scrollbar"
         >
-          {allProofHazards.length === 0 ? (
-            <p className="py-2 text-center font-mono text-[10px] text-muted">
-              :: awaiting 3-van H3 consensus
-            </p>
-          ) : (
-            allProofHazards.slice(0, 4).map((h) => {
-              const cnt = h.confirming_count ?? h.confirming_vehicles.length;
-              const isLocked = h.status === 'ACTIVE' || h.status === 'CLEARING';
-              const isExpiredUnconf = h.status === 'EXPIRED_UNCONFIRMED';
-              const clearPasses = h.clear_passes ?? 0;
-              return (
-                <div
-                  key={h.h3_index}
-                  onClick={() => {
-                    if (mapRef.current) {
-                      const [lat, lon] = cellToLatLng(h.h3_index);
-                      mapRef.current.flyTo({ center: [lon, lat], zoom: 14.5, duration: 700 });
-                    }
-                  }}
-                  className="cursor-pointer rounded-[10px] border-2 border-ink bg-stone p-2 text-ink shadow-[2px_2px_0_#181A18]"
-                >
-                  <div className="flex items-start justify-between gap-1.5">
-                    <span className="font-mono text-[11px] font-bold leading-tight">
-                      {h.place_name || h.h3_index.slice(0, 10)}
-                    </span>
-                    <Sticker
-                      tone={isLocked ? 'terracotta' : isExpiredUnconf ? 'ink' : 'amber'}
-                      tilt={-2}
-                      className="text-[8px] shrink-0"
-                    >
-                      {isLocked ? `LOCKED · ${h.hazard_type}` : isExpiredUnconf ? 'EXPIRED 1/3' : `${Math.min(cnt, 3)}/3 PENDING`}
-                    </Sticker>
-                  </div>
+          <span className="font-mono text-[11px] leading-none" aria-hidden="true">⚙</span>
+          <span>DEMO CONTROLS</span>
+        </Button>
+      </div>
 
-                  {/* Confidence meter 1/3 -> 2/3 -> 3/3 */}
-                  <div className="mt-1.5 flex items-center gap-1">
-                    {[1, 2, 3].map((step) => (
-                      <div
-                        key={step}
-                        className={`h-2 flex-1 rounded-[3px] border border-ink ${
-                          cnt >= step
-                            ? isLocked
-                              ? 'bg-terracotta'
-                              : 'bg-amber'
-                            : 'bg-paper'
-                        }`}
-                      />
-                    ))}
-                    <span className="ml-1 font-mono text-[9px] font-bold tabular-nums">
-                      {Math.min(cnt, 3)}/3
-                    </span>
-                  </div>
-
-                  {/* Evidence ticks per confirming van */}
-                  {h.evidence && h.evidence.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {h.evidence.map((ev) => (
-                        <span
-                          key={ev.vehicle_id}
-                          className="rounded border border-ink bg-paper px-1 py-0.5 font-mono text-[8px] font-semibold tabular-nums"
-                        >
-                          {ev.vehicle_id} · {ev.z_shock_g.toFixed(1)}g{ev.abs_active ? ' ABS' : ''}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* TTL & Clear-pass ticks */}
-                  <div className="mt-1.5 flex items-center justify-between font-mono text-[9px] text-muted tabular-nums">
-                    <span>{isExpiredUnconf ? 'UNCONFIRMED (60s)' : formatTtl(h.expires_ts_ms)}</span>
-                    <span>clear {clearPasses}/4</span>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </Window>
-      </section>
-
-      {/* Bottom-Center Chaos Bench Trigger + Paper Tray (stays clear of left stack & right DISPATCH_QUEUE) */}
-      <div className="pointer-events-none fixed left-[384px] right-[376px] bottom-4 z-20 flex flex-col items-center gap-2.5">
-        <AnimatePresence>
-          {chaosOpen && (
-            <motion.div
-              initial={{ opacity: 0, y: 10, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.98 }}
-              transition={{ duration: 0.15 }}
-              className="pointer-events-auto max-w-full"
-              role="region"
-              aria-label="Chaos bench fault injectors"
+      {/* Collapsed DEMO CONTROLS Drawer (docked over right rail, never covers center map) */}
+      <AnimatePresence>
+        {demoOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.15 }}
+            className="fixed right-4 top-[112px] z-30 w-[356px]"
+            role="region"
+            aria-label="Demo scenario fault injectors"
+          >
+            <Window
+              title="DEMO_CONTROLS // SANDBOX INJECTORS"
+              headerTone="ink"
+              collapsible={false}
+              onClose={() => setDemoOpen(false)}
+              bodyClassName="p-3 space-y-2.5 bg-paper"
             >
-              <Tile
-                tone="paper"
-                shadowOn="night"
-                className="flex flex-col gap-2 p-2.5"
-              >
-                <div className="flex flex-wrap items-stretch justify-center gap-2">
-                  {CHAOS_BUTTONS.map((btn) => (
-                    <button
-                      key={btn.id}
-                      type="button"
-                      disabled={chaosBusy !== null}
-                      onClick={() => triggerChaos(btn.id, btn.label)}
-                      title={btn.hint}
-                      className="flex w-[156px] flex-col items-start gap-0.5 rounded-[10px] border-2 border-ink bg-stone px-2.5 py-1.5 text-left text-ink shadow-[2px_2px_0_#181A18] hover:bg-chartreuse active:translate-x-[1px] active:translate-y-[1px] transition-all duration-150 cursor-pointer disabled:opacity-50"
-                    >
-                      <span className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase">
+              <div className="grid grid-cols-1 gap-1.5">
+                {CHAOS_BUTTONS.map((btn) => (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    disabled={chaosBusy !== null}
+                    onClick={() => triggerChaos(btn.id, btn.label)}
+                    className="flex items-start justify-between gap-2 rounded-[9px] border-2 border-ink bg-stone px-2.5 py-1.5 text-left text-ink shadow-[2px_2px_0_#181A18] hover:bg-chartreuse transition-colors duration-150 cursor-pointer disabled:opacity-50"
+                  >
+                    <div>
+                      <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase">
                         <ShieldAlert className="h-3 w-3 shrink-0 text-terracotta-ink" aria-hidden="true" />
                         <span>{chaosBusy === btn.id ? 'INJECTING…' : btn.label}</span>
-                      </span>
-                      <span className="text-[10px] leading-tight text-muted">{btn.hint}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center justify-center gap-2 border-t border-ink/15 pt-1.5 font-mono text-[9px] text-muted">
-                  <span className="uppercase font-semibold">Swarm type:</span>
-                  {(['pothole', 'waterlogging', 'brake_zone'] as const).map((t) => (
+                      </div>
+                      <p className="text-[10px] text-muted leading-tight mt-0.5">{btn.hint}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2 border-t border-ink/20 pt-2 font-mono text-[9px]">
+                <span className="uppercase font-bold text-muted">Swarm type:</span>
+                <div className="flex gap-1">
+                  {(['waterlogging', 'pothole', 'brake_zone'] as const).map((t) => (
                     <button
                       key={t}
                       type="button"
                       onClick={() => setSwarmType(t)}
                       className={`rounded border border-ink px-1.5 py-0.5 font-bold uppercase cursor-pointer ${
-                        swarmType === t ? 'bg-chartreuse text-ink' : 'bg-stone text-muted'
+                        swarmType === t ? 'bg-ink text-paper' : 'bg-stone text-ink'
                       }`}
                     >
                       {t.replace('_', ' ')}
                     </button>
                   ))}
                 </div>
-              </Tile>
-            </motion.div>
+              </div>
+            </Window>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* LEFT COLUMN: BRIEFING + COMPACT FLEET BOARD + COLLAPSIBLE SWARM_PROOF */}
+      <section
+        aria-label="Shift briefing and fleet board"
+        className="pointer-events-none fixed left-[72px] top-[62px] bottom-3 z-20 flex w-[310px] flex-col gap-2 overflow-hidden"
+      >
+        {/* BRIEFING Card */}
+        <Tile tone="paper" shadowOn="night" className="pointer-events-auto p-3 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-[11px] font-bold text-ink" aria-hidden="true">✦</span>
+              <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase">
+                SHIFT BRIEFING
+              </span>
+            </div>
+            <span className="rounded-[5px] border border-ink bg-stone px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase">
+              RULES
+            </span>
+          </div>
+
+          <p className="text-[13px] font-bold leading-snug text-ink">
+            {localBriefing.headline}
+          </p>
+
+          {/* Counters: NEEDS ACTION / WATCH / ON TRACK */}
+          <div className="grid grid-cols-3 gap-1.5 font-mono text-center">
+            <div className={`rounded-[8px] border border-ink px-1.5 py-1 ${fleetCounts.needsAction > 0 ? 'bg-terracotta' : 'bg-stone'}`}>
+              <div className="text-[15px] font-bold leading-none tabular-nums">{fleetCounts.needsAction}</div>
+              <div className="text-[8px] font-bold uppercase mt-0.5">NEEDS ACTION</div>
+            </div>
+            <div className={`rounded-[8px] border border-ink px-1.5 py-1 ${fleetCounts.watch > 0 ? 'bg-amber' : 'bg-stone'}`}>
+              <div className="text-[15px] font-bold leading-none tabular-nums">{fleetCounts.watch}</div>
+              <div className="text-[8px] font-bold uppercase mt-0.5">WATCH</div>
+            </div>
+            <div className="rounded-[8px] border border-ink bg-sage/75 px-1.5 py-1">
+              <div className="text-[15px] font-bold leading-none tabular-nums">{fleetCounts.onTrack}</div>
+              <div className="text-[8px] font-bold uppercase mt-0.5">ON TRACK</div>
+            </div>
+          </div>
+
+          {/* Up to 3 Clickable Priorities */}
+          {localBriefing.priorities.length > 0 && (
+            <div className="space-y-1 border-t border-ink/15 pt-1.5">
+              {localBriefing.priorities.map((p) => (
+                <button
+                  key={`${p.rank}-${p.entity.id}`}
+                  type="button"
+                  onClick={() => flyToEntity(p.entity)}
+                  className="w-full rounded-[8px] border border-ink bg-stone px-2 py-1 text-left hover:bg-chartreuse transition-colors duration-150 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-1 font-mono text-[10px] font-bold">
+                    <span className="truncate">#{p.rank} {p.headline}</span>
+                    <span className="text-[9px] text-muted shrink-0">FLY →</span>
+                  </div>
+                  <p className="text-[10px] text-muted leading-tight truncate">{p.why}</p>
+                </button>
+              ))}
+            </div>
           )}
-        </AnimatePresence>
+        </Tile>
 
-        <Button
-          variant="primary"
-          shadowOn="night"
-          aria-expanded={chaosOpen}
-          onClick={() => setChaosOpen((o) => !o)}
-          className="pointer-events-auto"
+        {/* Compact Fleet Board (18 vans with status pill, margin, manifest progress bar) */}
+        <Window
+          title={`FLEET_BOARD (${sortedFleet.length}/18)`}
+          headerTone="stone"
+          collapsible={false}
+          className="pointer-events-auto flex-1 flex flex-col min-h-0"
+          bodyClassName="p-0 flex-1 overflow-y-auto no-scrollbar divide-y divide-ink/15"
         >
-          <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>SIMULATE FAULT {chaosOpen ? '▾' : '▸'}</span>
-        </Button>
-      </div>
+          {sortedFleet.length === 0 ? (
+            <p className="py-6 text-center font-mono text-[10px] text-muted">:: awaiting van telemetry…</p>
+          ) : (
+            sortedFleet.map((t) => {
+              const isAction = openActionVids.has(t.vehicle_id) || t.manifest_deficit_kwh <= -1.0;
+              const isWatch = !isAction && (t.manifest_deficit_kwh < 0.0 || t.hazard_ahead);
+              const pillCls = isAction
+                ? 'bg-terracotta text-ink'
+                : isWatch
+                  ? 'bg-amber text-ink'
+                  : t.is_charging
+                    ? 'bg-chartreuse text-ink'
+                    : 'bg-sage text-ink';
+              const pillLabel = isAction ? 'ACTION' : isWatch ? 'WATCH' : t.is_charging ? 'CHRG' : 'OK';
+              const done = t.manifest_progress?.stops_done ?? 2;
+              const total = Math.max(1, t.manifest_progress?.stops_total ?? 7);
+              const pct = Math.min(100, Math.round((done / total) * 100));
 
-      {/* Selected Charger Evidence Card (F3) */}
+              return (
+                <div
+                  key={t.vehicle_id}
+                  onClick={() => flyToEntity({ type: 'van', id: t.vehicle_id })}
+                  className="flex items-center gap-2 px-2.5 py-1.5 hover:bg-stone cursor-pointer"
+                >
+                  <span className="font-mono text-[11px] font-bold w-14 shrink-0">{t.vehicle_id}</span>
+                  <span className={`rounded-[4px] border border-ink px-1 py-0.5 font-mono text-[8px] font-bold w-12 text-center shrink-0 ${pillCls}`}>
+                    {pillLabel}
+                  </span>
+                  <span
+                    className={`font-mono text-[10px] font-bold tabular-nums w-16 text-right shrink-0 ${
+                      t.manifest_deficit_kwh < 0 ? 'text-terracotta-ink' : 'text-sage-ink'
+                    }`}
+                    title="Energy margin (kWh)"
+                  >
+                    {t.manifest_deficit_kwh >= 0 ? '+' : ''}
+                    {t.manifest_deficit_kwh.toFixed(1)}
+                  </span>
+                  <div className="flex-1 flex items-center gap-1 min-w-0" title={`Stops completed: ${done}/${total}`}>
+                    <div className="h-2 flex-1 rounded-[3px] border border-ink bg-stone overflow-hidden">
+                      <div className="h-full bg-ink" style={{ width: `${pct}%` }} />
+                    </div>
+                    <span className="font-mono text-[8px] text-muted tabular-nums">{done}/{total}</span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Open ${t.vehicle_id} detail`}
+                    title="Open Van Detail"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectVehicle(t.vehicle_id);
+                    }}
+                    className="rounded border border-ink/40 p-0.5 hover:bg-ink hover:text-paper cursor-pointer"
+                  >
+                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </Window>
+
+        {/* Compact SWARM_PROOF (collapsed by default unless hazard active/pending) */}
+        {allProofHazards.length > 0 && (
+          <Window
+            title="SWARM_PROOF"
+            headerTone={liveHazards.length > 0 ? 'terracotta' : 'stone'}
+            defaultCollapsed={false}
+            badge={
+              <span className="rounded-[5px] border border-current px-1 py-0.5 font-mono text-[9px] font-bold tabular-nums">
+                {allProofHazards.length}
+              </span>
+            }
+            className="pointer-events-auto shrink-0"
+            bodyClassName="p-2 space-y-1.5 max-h-[160px] overflow-y-auto no-scrollbar"
+          >
+            {allProofHazards.slice(0, 3).map((h) => {
+              const cnt = h.confirming_count ?? h.confirming_vehicles.length;
+              const isLocked = h.status === 'ACTIVE' || h.status === 'CLEARING';
+              const isExpiredUnconf = h.status === 'EXPIRED_UNCONFIRMED';
+              return (
+                <div
+                  key={h.h3_index}
+                  onClick={() => flyToEntity({ type: 'hazard', id: h.h3_index })}
+                  className="cursor-pointer rounded-[8px] border border-ink bg-stone p-1.5 text-ink"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-mono text-[10px] font-bold truncate">
+                      {h.place_name || h.h3_index.slice(0, 10)}
+                    </span>
+                    <Sticker
+                      tone={isLocked ? 'terracotta' : isExpiredUnconf ? 'ink' : 'amber'}
+                      tilt={0}
+                      className="text-[8px] shrink-0"
+                    >
+                      {isLocked ? `${h.hazard_type}` : isExpiredUnconf ? 'EXPIRED 1/3' : `${Math.min(cnt, 3)}/3`}
+                    </Sticker>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between font-mono text-[8px] text-muted tabular-nums">
+                    <span>{isExpiredUnconf ? 'UNCONFIRMED' : formatTtl(h.expires_ts_ms)}</span>
+                    <span>{h.confirming_vehicles.join(', ')}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </Window>
+        )}
+      </section>
+
+      {/* Selected Charger Evidence Card */}
       {selectedCharger && (
-        <div className="pointer-events-none fixed left-[384px] top-[72px] z-20 w-[300px]">
+        <div className="pointer-events-none fixed left-[396px] top-[62px] z-20 w-[300px]">
           <Window
             title="CHARGER_TRUTH"
             headerTone={selectedCharger.verified_status === 'GHOST' ? 'terracotta' : 'ink'}
@@ -962,7 +1086,7 @@ export function LiveMapView({
                 <p className="font-mono text-[12px] font-bold text-ink">{selectedCharger.name}</p>
                 <p className="font-mono text-[10px] text-muted">{selectedCharger.charger_id}</p>
               </div>
-              <Sticker tone={selectedCharger.verified_status === 'GHOST' ? 'terracotta' : 'sage'} tilt={-2}>
+              <Sticker tone={selectedCharger.verified_status === 'GHOST' ? 'terracotta' : 'sage'} tilt={0}>
                 {selectedCharger.verified_status}
               </Sticker>
             </div>
@@ -998,165 +1122,242 @@ export function LiveMapView({
         </div>
       )}
 
-      {/* Right Collapsible System Window: DISPATCH_QUEUE (F1) */}
-      <div className="pointer-events-none fixed right-4 bottom-4 z-20 w-[356px] max-h-[calc(100vh-138px)] flex flex-col">
+      {/* RIGHT COLUMN: ACTION QUEUE (Top 3 + "+n more", urgency sorted, IF IGNORED, collapsed causal chain) */}
+      <div className="pointer-events-none fixed right-4 top-[114px] bottom-3 z-20 w-[356px] flex flex-col">
         <Window
-          title="DISPATCH_QUEUE"
+          title="ACTION_QUEUE"
           headerTone="ink"
           badge={
             <span className="rounded-[6px] bg-chartreuse px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink tabular-nums">
-              {visibleActions.length}
+              {sortedActions.length}
             </span>
           }
-          className="pointer-events-auto"
-          bodyClassName="p-3 space-y-2.5 max-h-[68vh] overflow-y-auto no-scrollbar"
+          className="pointer-events-auto flex flex-col max-h-full"
+          bodyClassName="p-2.5 space-y-2 overflow-y-auto no-scrollbar"
         >
           {visibleActions.length === 0 ? (
-            <p className="py-4 text-center font-mono text-[11px] text-muted">
-              :: awaiting Condense dispatch events
+            <p className="py-5 text-center font-mono text-[11px] text-muted">
+              No actions needed — fleet running smoothly.
             </p>
           ) : (
-            visibleActions.map((act) => {
-              const status = act.status ?? 'PROPOSED';
-              const isProposed = status === 'PROPOSED';
-              const isApproved = status === 'APPROVED';
-              const isResolved = status === 'RESOLVED';
-              const isOverridden = status === 'OVERRIDDEN';
-              const isExpired = status === 'EXPIRED_UNACTIONED';
-              const deadlineMs = act.decision_deadline_ts_ms ?? act.created_ts_ms + 120_000;
-              const slaDisplay = isResolved ? (act.realized_sla_saved_min ?? act.est_sla_saved_min) : act.est_sla_saved_min;
-              const inrDisplay = isResolved ? (act.realized_cost_avoided_inr ?? act.est_cost_avoided_inr) : act.est_cost_avoided_inr;
-              const cardBg = isProposed
-                ? 'bg-chartreuse'
-                : isApproved
-                  ? 'bg-sage'
-                  : isResolved
-                    ? 'bg-paper'
-                    : 'bg-stone opacity-75';
+            <>
+              {visibleActions.map((act) => {
+                const status = act.status ?? 'PROPOSED';
+                const isProposed = status === 'PROPOSED';
+                const isApproved = status === 'APPROVED';
+                const isResolved = status === 'RESOLVED';
+                const isOverridden = status === 'OVERRIDDEN';
+                const isExpired = status === 'EXPIRED_UNACTIONED';
+                const urgency = act.urgency ?? 'HIGH';
+                const deadlineMs = act.decision_deadline_ts_ms ?? act.created_ts_ms + 120_000;
+                const slaDisplay = isResolved ? (act.realized_sla_saved_min ?? act.est_sla_saved_min) : act.est_sla_saved_min;
+                const inrDisplay = isResolved ? (act.realized_cost_avoided_inr ?? act.est_cost_avoided_inr) : act.est_cost_avoided_inr;
+                const chainOpen = Boolean(expandedChains[act.action_id]);
+                const twin = twins[act.primary_vehicle_id];
+                const ignoredText =
+                  act.if_ignored?.text ??
+                  (twin && twin.shortfall_km && twin.breach_eta_min
+                    ? `${act.primary_vehicle_id} strands ~${twin.shortfall_km.toFixed(0)} km short in ~${Math.round(twin.breach_eta_min)} min (≈ ₹${act.est_cost_avoided_inr}).`
+                    : `${act.primary_vehicle_id} risks SLA miss if unaddressed (≈ ₹${act.est_cost_avoided_inr}).`);
 
-              return (
-                <div
-                  key={act.action_id}
-                  onClick={() => {
-                    const v = twins[act.primary_vehicle_id];
-                    if (v && mapRef.current) {
-                      mapRef.current.flyTo({ center: [v.lon, v.lat], zoom: 14.2, duration: 750 });
-                    }
-                  }}
-                  className={`cursor-pointer rounded-[12px] border-2 border-ink p-3 text-ink shadow-[3px_3px_0_#181A18] ${cardBg}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <Sticker tone="ink" tilt={-2}>
-                      {act.action_type.replaceAll('_', ' ')}
-                    </Sticker>
-                    <div className="flex items-center gap-1.5">
-                      {isProposed && <CountdownRing deadlineMs={deadlineMs} nowMs={nowMs} />}
-                      <span className="rounded border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase">
-                        {isApproved ? 'APPROVED · SIM DRIVER' : status}
-                      </span>
+                const cardBg = isProposed
+                  ? 'bg-chartreuse'
+                  : isApproved
+                    ? 'bg-sage'
+                    : isResolved
+                      ? 'bg-paper'
+                      : 'bg-stone opacity-75';
+
+                return (
+                  <div
+                    key={act.action_id}
+                    onClick={() => flyToEntity({ type: 'van', id: act.primary_vehicle_id })}
+                    className={`cursor-pointer rounded-[12px] border-2 border-ink p-2.5 text-ink shadow-[3px_3px_0_#181A18] ${cardBg}`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <Sticker tone={URGENCY_TONE[urgency] ?? 'stone'} tilt={0} className="text-[8px]">
+                          {urgency}
+                        </Sticker>
+                        <Sticker tone="ink" tilt={0} className="text-[8px]">
+                          {act.action_type.replaceAll('_', ' ')}
+                        </Sticker>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isProposed && <CountdownRing deadlineMs={deadlineMs} nowMs={nowMs} />}
+                        <span className="rounded border border-ink bg-paper px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase">
+                          {isApproved ? 'APPROVED' : status}
+                        </span>
+                      </div>
                     </div>
-                  </div>
 
-                  <p className="mt-2 text-[12px] font-semibold leading-snug">{act.summary}</p>
-                  {isOverridden && act.override_reason && (
-                    <p className="mt-1 font-mono text-[10px] text-terracotta-ink font-semibold">
-                      Overridden: {act.override_reason}
-                    </p>
-                  )}
+                    <p className="mt-1.5 text-[12px] font-semibold leading-snug">{act.summary}</p>
 
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {act.causal_chain.slice(0, 4).map((c, idx) => (
-                      <span
-                        key={idx}
-                        className="rounded-[6px] border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-semibold tabular-nums"
+                    {/* IF IGNORED line */}
+                    <div className="mt-1.5 rounded-[7px] border border-ink bg-paper/90 px-2 py-1 font-mono text-[10px] leading-snug">
+                      <span className="font-bold text-terracotta-ink uppercase">IF IGNORED: </span>
+                      <span className="text-ink">{ignoredText}</span>
+                    </div>
+
+                    {isOverridden && act.override_reason && (
+                      <p className="mt-1 font-mono text-[9px] text-terracotta-ink font-semibold">
+                        Overridden: {act.override_reason}
+                      </p>
+                    )}
+
+                    {/* Collapsed causal chain toggle + savings badge */}
+                    <div className="mt-1.5 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedChains((prev) => ({ ...prev, [act.action_id]: !prev[act.action_id] }));
+                        }}
+                        className="inline-flex items-center gap-1 font-mono text-[9px] font-bold text-ink/80 hover:text-ink cursor-pointer"
                       >
-                        {c.stage.slice(0, 6)} {c.latency_ms}ms
-                      </span>
-                    ))}
-                  </div>
+                        <span>{chainOpen ? '▾' : '▸'}</span>
+                        <span>Causal chain ({act.causal_chain.length})</span>
+                      </button>
 
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <Barcode code={act.action_id} height={15} />
-                    <div className="text-right">
-                      <span className="inline-flex items-center gap-1 rounded-[6px] border border-ink bg-paper px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums">
-                        <Zap className="h-3 w-3" aria-hidden="true" />
+                      <span
+                        className="inline-flex items-center gap-1 rounded-[6px] border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-bold tabular-nums"
+                        title={isResolved ? 'Realized savings (simulated)' : isExpired ? 'Cost of inaction' : 'Estimated savings'}
+                      >
+                        <Zap className="h-2.5 w-2.5" aria-hidden="true" />
                         {slaDisplay}m · ₹{inrDisplay}
                       </span>
-                      <p className="mt-0.5 font-mono text-[8px] font-bold uppercase text-ink/70">
-                        {isResolved ? 'realized (simulated)' : isExpired ? 'cost of inaction' : 'estimate'}
-                      </p>
                     </div>
-                  </div>
 
-                  {/* Approve / Override Actions */}
-                  <div
-                    className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-ink/20 pt-2"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {isProposed && (
-                      <>
-                        <Button
-                          variant="ink"
-                          size="sm"
-                          disabled={ackBusyId === act.action_id}
-                          onClick={() => handleAck(act.action_id, 'APPROVED')}
-                        >
-                          <svg className="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                            <path d="M3 8.5l3.5 3.5L13 4.5" />
-                          </svg>
-                          <span>APPROVE</span>
-                        </Button>
-                        <Button
-                          variant="stone"
-                          size="sm"
-                          disabled={ackBusyId === act.action_id}
-                          onClick={() =>
-                            setOverrideMenuId((cur) => (cur === act.action_id ? null : act.action_id))
-                          }
-                        >
-                          <svg className="h-3 w-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                            <path d="M4 4l8 8M12 4l-8 8" />
-                          </svg>
-                          <span>OVERRIDE</span>
-                        </Button>
-                      </>
+                    {chainOpen && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {act.causal_chain.map((c, idx) => (
+                          <span
+                            key={idx}
+                            title={c.label}
+                            className="rounded-[5px] border border-ink bg-paper px-1.5 py-0.5 font-mono text-[9px] font-semibold tabular-nums"
+                          >
+                            {c.stage}: {c.label} ({c.latency_ms}ms)
+                          </span>
+                        ))}
+                      </div>
                     )}
-                    <Button
-                      variant="stone"
-                      size="sm"
-                      className="ml-auto"
-                      onClick={() => onSelectVehicle(act.primary_vehicle_id)}
-                    >
-                      <span>TWIN</span>
-                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                    </Button>
-                  </div>
 
-                  {isProposed && overrideMenuId === act.action_id && (
+                    {/* Approve / Override / Draft messages */}
                     <div
-                      className="mt-2 flex flex-wrap gap-1 rounded-[8px] border border-ink bg-paper p-1.5"
+                      className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-ink/20 pt-2"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {OVERRIDE_REASONS.map((reason) => (
-                        <button
-                          key={reason}
-                          type="button"
-                          onClick={() => handleAck(act.action_id, 'OVERRIDDEN', reason)}
-                          className="rounded border border-ink bg-stone px-1.5 py-0.5 font-mono text-[9px] font-semibold hover:bg-terracotta cursor-pointer"
-                        >
-                          {reason}
-                        </button>
-                      ))}
+                      {isProposed && (
+                        <>
+                          <Button
+                            variant="ink"
+                            size="sm"
+                            disabled={ackBusyId === act.action_id}
+                            onClick={() => handleAck(act.action_id, 'APPROVED')}
+                          >
+                            <span>APPROVE</span>
+                          </Button>
+                          <Button
+                            variant="stone"
+                            size="sm"
+                            disabled={ackBusyId === act.action_id}
+                            onClick={() =>
+                              setOverrideMenuId((cur) => (cur === act.action_id ? null : act.action_id))
+                            }
+                          >
+                            <span>OVERRIDE</span>
+                          </Button>
+                        </>
+                      )}
+                      <Button
+                        variant="paper"
+                        size="sm"
+                        onClick={() =>
+                          setStatusMsg(`Drafting comms for ${act.primary_vehicle_id} (${act.action_id})`)
+                        }
+                        title="Draft driver & customer messages"
+                      >
+                        <span>DRAFT</span>
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectVehicle(act.primary_vehicle_id)}
+                        className="ml-auto inline-flex items-center gap-0.5 font-mono text-[9px] font-bold underline cursor-pointer"
+                        title="Open Van Detail"
+                      >
+                        <span>DETAIL</span>
+                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                      </button>
                     </div>
-                  )}
-                </div>
-              );
-            })
+
+                    {isProposed && overrideMenuId === act.action_id && (
+                      <div
+                        className="mt-2 flex flex-wrap gap-1 rounded-[8px] border border-ink bg-paper p-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {OVERRIDE_REASONS.map((reason) => (
+                          <button
+                            key={reason}
+                            type="button"
+                            onClick={() => handleAck(act.action_id, 'OVERRIDDEN', reason)}
+                            className="rounded border border-ink bg-stone px-1.5 py-0.5 font-mono text-[9px] font-semibold hover:bg-terracotta cursor-pointer"
+                          >
+                            {reason}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {hiddenActionCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllActions((s) => !s)}
+                  className="w-full rounded-[8px] border border-ink bg-stone py-1.5 font-mono text-[10px] font-bold text-ink hover:bg-paper cursor-pointer"
+                >
+                  {showAllActions ? 'Show top 3 only' : `+${hiddenActionCount} more actions`}
+                </button>
+              )}
+            </>
           )}
         </Window>
       </div>
 
-      {/* Single polite live-region announcer for Chaos triggers */}
+      {/* BOTTOM CENTER: Ask ION Input Dock (collapsed to one line) */}
+      <div className="pointer-events-none fixed left-[396px] right-[384px] bottom-3 z-20 flex flex-col items-center gap-1.5">
+        {askNotice && (
+          <div className="pointer-events-auto rounded-[10px] border-2 border-ink bg-paper px-3 py-1.5 font-mono text-[10px] text-ink shadow-[3px_3px_0_#2B2E2A]">
+            {askNotice}
+          </div>
+        )}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!askInput.trim()) return;
+            setAskNotice('ION Agent streaming Q&A attaches in Phase P1/P2.');
+          }}
+          className="pointer-events-auto ion-paper flex w-full max-w-[620px] items-center gap-2 px-3 py-1.5"
+        >
+          <span className="font-mono text-[11px] font-bold shrink-0 text-ink" aria-hidden="true">✦</span>
+          <label htmlFor="ask-ion-input" className="visually-hidden">
+            Ask ION dispatch assistant
+          </label>
+          <input
+            id="ask-ion-input"
+            type="text"
+            value={askInput}
+            onChange={(e) => setAskInput(e.target.value)}
+            placeholder="Ask ION: why is VAN-32 at risk? Which chargers can I trust?"
+            className="w-full bg-transparent font-mono text-[11px] text-ink placeholder:text-muted focus:outline-none"
+          />
+          <Button type="submit" variant="ink" size="sm">
+            <span>ASK</span>
+          </Button>
+        </form>
+      </div>
+
       <p role="status" aria-live="polite" className="visually-hidden">
         {statusMsg}
       </p>

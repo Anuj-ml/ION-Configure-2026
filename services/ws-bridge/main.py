@@ -39,6 +39,7 @@ ALL_METERED_TOPICS = list(TOPIC_MAP.keys()) + INPUT_METER_TOPICS
 class AckRequest(BaseModel):
     decision: str
     reason: str | None = None
+    decided_by: str | None = None
 
 
 class BridgeState:
@@ -64,20 +65,24 @@ class BridgeState:
         self.clients: dict[WebSocket, str] = {}
         self.msg_timestamps: deque[float] = deque(maxlen=2000)
         self.topic_timestamps: dict[str, deque[float]] = {t: deque(maxlen=600) for t in ALL_METERED_TOPICS}
+        self.topic_last_event_ms: dict[str, int] = {}
         self.latencies: deque[int] = deque(maxlen=200)
         self.stage_latencies: dict[str, deque[float]] = {
             s: deque(maxlen=60) for s in ("gatekeeper", "swarm", "twin", "charger", "dispatch")
         }
 
     def record_input_topic(self, topic: str) -> None:
+        now = time.time()
         if topic in self.topic_timestamps:
-            self.topic_timestamps[topic].append(time.time())
+            self.topic_timestamps[topic].append(now)
+        self.topic_last_event_ms[topic] = int(now * 1000)
 
     def apply(self, topic: str, payload: dict[str, Any]) -> dict[str, Any]:
         now = time.time()
         now_ms = int(now * 1000)
         self.msg_timestamps.append(now)
         self.topic_timestamps.setdefault(topic, deque(maxlen=600)).append(now)
+        self.topic_last_event_ms[topic] = now_ms
 
         src_ts = payload.get("event_ts_ms") or payload.get("created_ts_ms") or payload.get("spawned_ts_ms") or payload.get("rejected_ts_ms") or now_ms
         e2e_ms = max(1, min(5000, now_ms - int(src_ts)))
@@ -144,6 +149,9 @@ class BridgeState:
             "dlq_count": self.dlq_total,
             "dlq_count_by_city": dict(self.dlq_total_by_city),
             "topic_rates": topic_rates,
+            "topic_last_event_ms": {
+                t.replace(PREFIX, ""): ts for t, ts in self.topic_last_event_ms.items()
+            },
             "stage_transform_ms": stage_transform_ms,
             "session_totals": dict(self.session_totals),
             "active_clients": len(self.clients),
@@ -284,6 +292,7 @@ def ack_action(action_id: str, body: AckRequest):
         "action_id": action_id,
         "decision": body.decision.upper(),
         "reason": body.reason,
+        "decided_by": body.decided_by or "dispatcher",
         "decided_ts_ms": decided_ts_ms,
     }
     prod = get_ack_producer()

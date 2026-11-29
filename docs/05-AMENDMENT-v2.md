@@ -1,3 +1,5 @@
+> PARTLY SUPERSEDED — see 06
+
 # ION — V2 AMENDMENT (a change order, not a rewrite)
 
 Read /docs/00–04, then the images in /docs/ui-refs/. This brief wins on any conflict.

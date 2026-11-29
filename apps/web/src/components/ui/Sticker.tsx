@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion';
 import type { ReactNode } from 'react';
 
-type StickerTone = 'chartreuse' | 'terracotta' | 'periwinkle' | 'sage' | 'amber' | 'ink';
+type StickerTone = 'chartreuse' | 'terracotta' | 'periwinkle' | 'sage' | 'amber' | 'ink' | 'stone';
 
 const TONE_CLS: Record<StickerTone, string> = {
   chartreuse: 'bg-chartreuse text-ink',
@@ -10,6 +10,7 @@ const TONE_CLS: Record<StickerTone, string> = {
   sage: 'bg-sage text-ink',
   amber: 'bg-amber text-ink',
   ink: 'bg-ink text-paper',
+  stone: 'bg-stone text-ink',
 };
 
 interface StickerProps {

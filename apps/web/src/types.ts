@@ -1,6 +1,11 @@
 export type CityId = 'bengaluru' | 'mumbai';
 export type ViewId = 'map' | 'waves' | 'twin' | 'dag';
 
+export interface ManifestProgress {
+  stops_done: number;
+  stops_total: number;
+}
+
 export interface VehicleTwin {
   vehicle_id: string;
   city: CityId;
@@ -9,6 +14,7 @@ export interface VehicleTwin {
   lon: number;
   heading: number;
   speed_kmh: number;
+  avg_speed_kmh?: number;
   soc_pct: number;
   soh_pct: number;
   usable_kwh: number;
@@ -26,7 +32,11 @@ export interface VehicleTwin {
   impedance_proxy_mohm: number;
   remaining_route_km: number;
   detour_km: number;
+  hazard_ahead?: boolean;
   manifest_deficit_kwh: number;
+  shortfall_km?: number;
+  breach_eta_min?: number | null;
+  manifest_progress?: ManifestProgress;
   stops_at_risk: string[];
   is_charging: boolean;
   charger_id: string | null;
@@ -99,6 +109,14 @@ export interface SessionTotals {
   wasted_trips_avoided: number;
 }
 
+export interface IfIgnored {
+  text: string;
+  shortfall_km: number;
+  stops_missed: number;
+  est_loss_inr: number;
+  breach_eta_min: number | null;
+}
+
 export interface DispatchAction {
   action_id: string;
   created_ts_ms: number;
@@ -106,6 +124,7 @@ export interface DispatchAction {
   status?: 'PROPOSED' | 'APPROVED' | 'OVERRIDDEN' | 'EXPIRED_UNACTIONED' | 'RESOLVED';
   city: CityId;
   action_type: 'STOP_HANDOFF_AND_CHARGE' | 'PARTIAL_CHARGE' | 'UNPLUG_NOW' | 'ADVISORY' | 'REROUTE';
+  urgency?: 'CRITICAL' | 'HIGH' | 'NORMAL';
   primary_vehicle_id: string;
   partner_vehicle_id: string | null;
   target_charger_id: string;
@@ -118,6 +137,9 @@ export interface DispatchAction {
   realized_sla_saved_min?: number | null;
   realized_cost_avoided_inr?: number | null;
   override_reason?: string | null;
+  decided_by?: string | null;
+  decision_reason?: string | null;
+  if_ignored?: IfIgnored;
   session_totals?: SessionTotals;
   summary: string;
   causal_chain: CausalStep[];
@@ -139,7 +161,38 @@ export interface PipelineMetrics {
   dlq_count: number;
   dlq_count_by_city?: Record<string, number>;
   topic_rates: Record<string, number>;
+  topic_last_event_ms?: Record<string, number>;
   stage_transform_ms?: Record<string, number | null>;
   session_totals?: SessionTotals;
   active_clients: number;
+}
+
+export interface AgentEvidence {
+  type: 'van' | 'charger' | 'hazard' | 'action' | string;
+  id: string;
+}
+
+export interface BriefingPriority {
+  rank: number;
+  headline: string;
+  why: string;
+  consequence_if_ignored: string;
+  entity: AgentEvidence;
+  action_id: string | null;
+  deadline_ts_ms: number | null;
+}
+
+export interface AgentBriefing {
+  headline: string;
+  tone: 'OK' | 'WATCH' | 'ACTION';
+  counts: {
+    needs_action: number;
+    watch: number;
+    on_track: number;
+  };
+  priorities: BriefingPriority[];
+  all_clear_note: string | null;
+  evidence: AgentEvidence[];
+  model_chip: string;
+  generated_ts_ms: number;
 }

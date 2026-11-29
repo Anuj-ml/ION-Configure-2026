@@ -1,6 +1,7 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ChargerTruth, WaveSlot, CityId } from '../types';
-import { Barcode, CornerArrow, PhaseTrio, ReticleBadge, Sticker, Window } from './ui';
+import { Sticker, Window } from './ui';
+import { JargonLegend } from './JargonLegend';
 
 const SLOT_BG: Record<WaveSlot['status'], string> = {
   CHARGING: 'bg-chartreuse text-ink',
@@ -28,7 +29,12 @@ function BayGantt({ hub }: { hub: ChargerTruth }) {
           <span>00m</span>
           <span>20m</span>
           <span>40m</span>
-          <span className="text-terracotta-ink">TAPER &gt;80%</span>
+          <span
+            className="text-terracotta-ink cursor-help"
+            title="Charging slows sharply above 80% SOC; splash charges stop before this zone"
+          >
+            TAPER &gt;80%
+          </span>
         </div>
       </div>
 
@@ -99,74 +105,60 @@ function BayGantt({ hub }: { hub: ChargerTruth }) {
   );
 }
 
-const VERIFIED_ACCENTS = ['bg-sage', 'bg-periwinkle', 'bg-amber', 'bg-chartreuse'];
-
-function HubPlate({ hub, idx }: { hub: ChargerTruth; idx: number }) {
+function HubPlate({ hub }: { hub: ChargerTruth }) {
   const isGhost = hub.verified_status === 'GHOST';
-  const isDerated = hub.verified_status === 'DERATED' || hub.verified_status === 'SUSPECT';
   const occupancyPct = hub.bays_total > 0 ? (hub.bays_occupied / hub.bays_total) * 100 : 0;
-  const headerAccent = isGhost
-    ? 'bg-terracotta'
-    : isDerated
-      ? 'bg-amber'
-      : VERIFIED_ACCENTS[idx % VERIFIED_ACCENTS.length];
 
   return (
-    <section
-      className={`ion-rugged text-ink overflow-hidden flex flex-col justify-between ${
-        isGhost ? 'bg-terracotta/25' : 'bg-paper'
-      }`}
-    >
-      {/* Colored Header Band */}
-      <div className={`flex items-start justify-between gap-2 border-b-2 border-ink px-4 py-2.5 ${headerAccent}`}>
+    <section className="ion-rugged text-ink bg-paper overflow-hidden flex flex-col justify-between">
+      {/* Neutral paper header — only VERIFIED / GHOST / DERATED sticker uses semantic color */}
+      <div className="flex items-start justify-between gap-2 border-b-2 border-ink bg-stone px-4 py-2.5">
         <div className="min-w-0">
-          <span className="font-mono text-[9px] font-bold uppercase tracking-widest">
-            HUB // {hub.charger_id}
+          <span className="font-mono text-[9px] font-bold uppercase tracking-widest text-muted">
+            {hub.charger_id}
           </span>
           <h3 className={`font-wide text-[14px] leading-snug mt-0.5 truncate ${isGhost ? 'line-through' : ''}`}>
             {hub.name}
           </h3>
         </div>
-        <Sticker tone={STATUS_STICKER[hub.verified_status]} tilt={isGhost ? -3 : 2}>
+        <Sticker tone={STATUS_STICKER[hub.verified_status]} tilt={0}>
           {hub.verified_status}
         </Sticker>
       </div>
 
       <div className="p-3.5 flex flex-col gap-3 flex-1 justify-between">
-        {/* Hairline spec readout */}
         <div className="grid grid-cols-3 divide-x divide-ink border border-ink bg-stone rounded-[6px] font-mono text-[10px]">
           <div className="p-2">
-            <div className="text-[8px] text-ink/70 uppercase">RATED / EFF</div>
+            <div className="text-[8px] text-muted uppercase">RATED / EFF</div>
             <div className="font-bold tabular-nums">
               <span className={isGhost ? 'line-through opacity-60' : ''}>{hub.rated_kw}</span> / {hub.effective_kw.toFixed(0)} kW
             </div>
           </div>
           <div className="p-2">
-            <div className="text-[8px] text-ink/70 uppercase">API STATUS</div>
+            <div className="text-[8px] text-muted uppercase">API STATUS</div>
             <div className={`font-bold ${isGhost ? 'line-through text-terracotta-ink' : ''}`}>
               {hub.api_status}
             </div>
           </div>
           <div className="p-2">
-            <div className="text-[8px] text-ink/70 uppercase">OCCUPANCY</div>
+            <div className="text-[8px] text-muted uppercase">OCCUPANCY</div>
             <div className="font-bold tabular-nums">
               {hub.bays_occupied}/{hub.bays_total} ({occupancyPct.toFixed(0)}%)
             </div>
           </div>
         </div>
 
-        {/* 60-min Bay-by-Time Gantt */}
         <BayGantt hub={hub} />
 
-        {/* Footer barcode + batch glyph */}
-        <div className="flex items-center justify-between border-t border-ink pt-2">
-          <Barcode code={hub.charger_id} height={16} />
+        <div className="flex items-center justify-between border-t border-ink/20 pt-2 font-mono text-[9px]">
           {isGhost ? (
-            <span className="font-mono text-[9px] font-bold uppercase">
-              PROBES: {hub.ghost_evidence_vehicles.join(', ') || 'DETECTED'} · 0 A
+            <span className="font-bold uppercase text-terracotta-ink">
+              PROBES: {hub.ghost_evidence_vehicles.join(', ') || 'DETECTED'} · 0 A dwell
             </span>
           ) : (
-            <PhaseTrio />
+            <span className="text-muted">
+              {hub.wave_slots.length} {hub.wave_slots.length === 1 ? 'scheduled arrival' : 'scheduled arrivals'} in 60m wave
+            </span>
           )}
         </div>
       </div>
@@ -195,44 +187,42 @@ export function ChargeWavesView({ city, chargers }: Props) {
   const ghostCount = hubs.filter((h) => h.verified_status === 'GHOST').length;
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto no-scrollbar gap-4 pr-1 pb-4">
-      {/* Rugged Header Plate (Stone + Amber Split) */}
+    <div className="flex h-full flex-col overflow-y-auto no-scrollbar gap-3 pr-1 pb-4">
+      {/* Header Plate */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 shrink-0">
-        <div className="ion-rugged bg-stone text-ink p-4 lg:col-span-7 flex items-center justify-between gap-4">
+        <div className="ion-rugged bg-paper text-ink p-4 lg:col-span-7 flex items-center justify-between gap-4">
           <div>
-            <p className="font-retro text-[24px] font-medium text-ink">
-              Charge waves<br />60m deconflict · {city === 'bengaluru' ? 'BLR' : 'MUM'}
+            <p className="font-display text-[22px] leading-tight text-ink">
+              Mumbai Chargers &amp; 60m Charge Waves
             </p>
-            <p className="font-mono text-[10px] text-muted mt-1.5">
-              Wave = 60-min staggered arrivals · Splash charge = top-up skipping &gt;80% taper
+            <p className="font-mono text-[10px] text-muted mt-1">
+              Fleet dwell telemetry verifies which hubs actually deliver power — catching dead bays before vans drive there.
             </p>
           </div>
           <div className="flex items-baseline gap-2 shrink-0">
-            <span className="font-stencil text-[54px] text-ink tabular-nums">{totalSlots}</span>
-            <span className="font-stencil text-[30px] text-terracotta uppercase">SLOTS</span>
+            <span className="font-stencil text-[48px] text-ink tabular-nums">{totalSlots}</span>
+            <span className="font-stencil text-[24px] text-ink uppercase">
+              {totalSlots === 1 ? 'SLOT' : 'SLOTS'}
+            </span>
           </div>
         </div>
 
-        <div className="ion-rugged bg-amber text-ink p-4 lg:col-span-5 flex flex-col justify-between gap-2">
-          <div className="flex items-start justify-between">
-            <div>
-              <span className="font-wide text-[14px]">TRUTH // DECONFLICT</span>
-              <p className="font-mono text-[9px] font-bold uppercase text-ink/75 mt-0.5">
-                Fleet behavior overrides the charger&apos;s own API.
-              </p>
-            </div>
-            <CornerArrow size={26} />
+        <div className="ion-rugged bg-stone text-ink p-4 lg:col-span-5 flex flex-col justify-between gap-2">
+          <div>
+            <span className="font-mono text-[11px] font-bold uppercase">Charger Truth Audit</span>
+            <p className="font-mono text-[10px] text-muted mt-0.5">
+              Fleet behavior overrides the charger&apos;s own API.
+            </p>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink pt-2 font-mono text-[10px] font-bold">
-            <div className="flex items-center gap-2">
-              {plugNow > 0 && <Sticker tone="terracotta" tilt={-2}>{plugNow} UNPLUG NOW</Sticker>}
-              {ghostCount > 0 && <Sticker tone="terracotta" tilt={2}>{ghostCount} GHOST</Sticker>}
-              {plugNow === 0 && ghostCount === 0 && <Sticker tone="sage" tilt={0}>ALL VERIFIED</Sticker>}
-            </div>
-            <ReticleBadge size={22} />
+          <div className="flex flex-wrap items-center gap-2 border-t border-ink/20 pt-2">
+            {plugNow > 0 && <Sticker tone="terracotta" tilt={0}>{plugNow} UNPLUG NOW</Sticker>}
+            {ghostCount > 0 && <Sticker tone="terracotta" tilt={0}>{ghostCount} GHOST</Sticker>}
+            {plugNow === 0 && ghostCount === 0 && <Sticker tone="sage" tilt={0}>ALL VERIFIED</Sticker>}
           </div>
         </div>
       </div>
+
+      <JargonLegend />
 
       {/* Hub Spec Plates Grid */}
       {sorted.length === 0 ? (
@@ -241,8 +231,8 @@ export function ChargeWavesView({ city, chargers }: Props) {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {sorted.map((hub, idx) => (
-            <HubPlate key={hub.charger_id} hub={hub} idx={idx} />
+          {sorted.map((hub) => (
+            <HubPlate key={hub.charger_id} hub={hub} />
           ))}
         </div>
       )}

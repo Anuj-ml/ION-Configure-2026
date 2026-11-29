@@ -69,17 +69,31 @@ def main() -> None:
     assert any(k == "hazards" and d["status"] == "ACTIVE" and d["hazard_type"] == "POTHOLE" for k, _, d in emits), "3-van shock must spawn ACTIVE hazard"
 
     emits14 = p.process_can(can_frame("VAN-14", t0 + 63_000, soc_pct=33.0))
+    twin14 = next(d for k, _, d in emits14 if k == "twins")
+    assert twin14["shortfall_km"] > 0 and twin14["breach_eta_min"] is not None, twin14
+    assert twin14["manifest_progress"] == {"stops_done": 3, "stops_total": 5}, twin14
     acts14 = [d for k, _, d in emits14 if k == "dispatch" and d["action_type"] == "STOP_HANDOFF_AND_CHARGE"]
     assert acts14 and acts14[0]["status"] == "PROPOSED", emits14
+    assert acts14[0]["urgency"] in ("CRITICAL", "HIGH") and acts14[0]["if_ignored"]["text"], acts14[0]
     aid = acts14[0]["action_id"]
 
-    # F1 Ack -> APPROVED -> margin recovers -> RESOLVED
+    # Noise suppression: near-zero margin (-0.5 kWh) with no hazard emits 0 dispatch actions
+    p.process_job({"vehicle_id": "VAN-10", "city": "bengaluru", "remaining_route_km": 46.0, "hub_return_km": 6.5, "stops": []})
+    emits10 = p.process_can(can_frame("VAN-10", t0 + 63_100, lat=12.91, lon=77.67, soc_pct=37.0))
+    twin10 = next(d for k, _, d in emits10 if k == "twins")
+    assert -1.0 < twin10["manifest_deficit_kwh"] < 0.0 and not any(k == "dispatch" for k, _, _ in emits10), (twin10["manifest_deficit_kwh"], emits10)
+
+    # F1 Ack -> APPROVED -> margin recovers -> RESOLVED -> 5-min cooldown suppresses repeat
     ack_emits = p.process_ack({"action_id": aid, "decision": "APPROVED", "reason": None, "decided_ts_ms": t0 + 63_500})
     assert ack_emits and ack_emits[0][2]["status"] == "APPROVED"
     p.process_job({"vehicle_id": "VAN-14", "city": "bengaluru", "remaining_route_km": 18.0, "hub_return_km": 6.5, "stops": []})
     res_emits = p.process_can(can_frame("VAN-14", t0 + 64_000, soc_pct=65.0))
     res_docs = [d for k, _, d in res_emits if k == "dispatch" and d["action_id"] == aid]
     assert res_docs and res_docs[0]["status"] == "RESOLVED" and res_docs[0]["realized_cost_avoided_inr"] > 0, res_docs
+    # Drop VAN-14 SOC again within 5 min -> cooldown must block new action
+    p.process_job({"vehicle_id": "VAN-14", "city": "bengaluru", "remaining_route_km": 60.0, "hub_return_km": 6.5, "stops": []})
+    cool_emits = p.process_can(can_frame("VAN-14", t0 + 65_000, soc_pct=25.0))
+    assert not any(k == "dispatch" and d["primary_vehicle_id"] == "VAN-14" for k, _, d in cool_emits), cool_emits
 
     # 3. Ghost charger (2 vans dwell 0A at CHG-BLR-03)
     for vid in ("VAN-05", "VAN-12"):

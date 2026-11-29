@@ -36,6 +36,7 @@ REQUIRED_CAN_KEYS = (
 GHOST_DWELL_MS = int(os.getenv("GHOST_DWELL_MS", "6000"))
 DERATE_MS = int(os.getenv("DERATE_MS", "8000"))
 DISPATCH_COOLDOWN_MS = int(os.getenv("DISPATCH_COOLDOWN_MS", "10000"))
+POST_CLOSE_COOLDOWN_MS = int(os.getenv("POST_CLOSE_COOLDOWN_MS", "300000"))
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -89,6 +90,7 @@ class IonPipeline:
         self.max_ts_by_vid: dict[str, int] = {}
         self.last_valid_by_vid: dict[str, dict[str, Any]] = {}
         self.aggression_hist: dict[str, list[tuple[int, float]]] = {}
+        self.speed_hist: dict[str, list[tuple[int, float]]] = {}
         self.jobs_by_vid: dict[str, dict[str, Any]] = {}
         self.twins_by_vid: dict[str, dict[str, Any]] = {}
 
@@ -106,6 +108,7 @@ class IonPipeline:
 
         # Stage 5: Dispatch lifecycle, cooldowns & session totals
         self.last_dispatch_ms: dict[str, int] = {}
+        self.last_closed_ms: dict[str, int] = {}
         self.last_unplug_ms: dict[str, int] = {}
         self.actions_by_id: dict[str, dict[str, Any]] = {}
         self.session_totals: dict[str, int] = {
@@ -125,14 +128,18 @@ class IonPipeline:
             return []
         decision = str(ack.get("decision") or "").upper()
         decided_ts = int(ack.get("decided_ts_ms") or time.time() * 1000)
+        act["decided_by"] = ack.get("decided_by") or "dispatcher"
         if decision == "APPROVED":
             act["status"] = "APPROVED"
             act["decided_ts_ms"] = decided_ts
+            if ack.get("reason"):
+                act["decision_reason"] = ack["reason"]
             self.session_totals["actions"] += 1
         elif decision == "OVERRIDDEN":
             act["status"] = "OVERRIDDEN"
             act["override_reason"] = ack.get("reason") or "Other"
             act["decided_ts_ms"] = decided_ts
+            self.last_closed_ms[act["primary_vehicle_id"]] = decided_ts
         else:
             return []
         act["session_totals"] = dict(self.session_totals)
@@ -147,10 +154,16 @@ class IonPipeline:
         cid = chg.get("charger_id")
         if not cid:
             return []
+        t_in = time.time() * 1000.0
+        ns0 = time.perf_counter_ns()
         if "h3_index" not in chg:
             chg["h3_index"] = h3.latlng_to_cell(chg["lat"], chg["lon"], 9)
         self.chargers_api[cid] = chg
         truth = self._build_charger_truth(cid)
+        s4_ms = round((time.perf_counter_ns() - ns0) / 1_000_000.0, 3)
+        truth["stage_timings"] = {
+            "charger": {"ts_in_ms": round(t_in, 3), "ts_out_ms": round(t_in + s4_ms, 3), "transform_ms": s4_ms}
+        }
         self.chargers_truth[cid] = truth
         return [("chargers_truth", cid, truth)]
 
@@ -356,7 +369,7 @@ class IonPipeline:
         targets = [twin]
         if new_active_hazard or flipped_chargers:
             for other in self.twins_by_vid.values():
-                if other["city"] == city and other["vehicle_id"] != vid and float(other["manifest_deficit_kwh"]) < 0:
+                if other["city"] == city and other["vehicle_id"] != vid and (float(other["manifest_deficit_kwh"]) <= -1.0 or bool(other.get("hazard_ahead"))):
                     targets.append(other)
         for target in targets:
             actions = self._evaluate_dispatch(
@@ -435,6 +448,13 @@ class IonPipeline:
 
         base_drive = 140.0
         spd = float(evt["speed_kmh"])
+        shist = self.speed_hist.setdefault(vid, [])
+        if spd > 1.0:
+            shist.append((ts_ms, spd))
+        shist = [(t, s) for t, s in shist if ts_ms - t <= 120_000]
+        self.speed_hist[vid] = shist
+        avg_spd = sum(s for _, s in shist) / len(shist) if shist else max(spd, 24.0)
+
         ac_thermal = round((float(evt["ac_load_kw"]) * 1000.0) / max(spd, 12.0), 1)
         traffic_grade = round(max(0.0, float(evt["road_grade_pct"])) * 14.0 + (25.0 if spd < 18.0 else 0.0), 1)
         driver_aggression = round(rolling_aggr * 48.0, 1)
@@ -447,18 +467,37 @@ class IonPipeline:
         rem_km = float(job.get("remaining_route_km", 24.0))
         hub_ret_km = float(job.get("hub_return_km", 6.5))
         stops = job.get("stops", [])
+        next_hexes = set(job.get("next_hexes") or [])
 
-        # Detour penalty if any ACTIVE hazard in same city is within 3.0 km
+        # Detour penalty if an ACTIVE hazard is on next 5 route hexes (or within 2.5km fallback)
         detour_km = 0.0
+        hazard_ahead = False
         for haz in self.hazards.values():
             if haz["city"] == city and haz["status"] == "ACTIVE":
-                h_lat, h_lon = h3.cell_to_latlng(haz["h3_index"])
-                if haversine_km(evt["lat"], evt["lon"], h_lat, h_lon) <= 3.0:
-                    detour_km = 8.0
-                    break
+                if next_hexes:
+                    if haz["h3_index"] in next_hexes:
+                        detour_km = 8.0
+                        hazard_ahead = True
+                        break
+                else:
+                    h_lat, h_lon = h3.cell_to_latlng(haz["h3_index"])
+                    if haversine_km(evt["lat"], evt["lon"], h_lat, h_lon) <= 3.0:
+                        detour_km = 8.0
+                        hazard_ahead = True
+                        break
 
-        required_kwh = (((rem_km + detour_km) * live_wh_km) / 1000.0) + 3.2
+        rem_with_detour = rem_km + detour_km
+        required_kwh = ((rem_with_detour * live_wh_km) / 1000.0) + 3.2
         deficit = round(usable_kwh - required_kwh, 2)
+        shortfall_km = round(max(0.0, rem_with_detour + hub_ret_km - effective_range_km), 1)
+        breach_eta_min = (
+            round(max(0.0, ((effective_range_km - hub_ret_km) / max(avg_spd, 12.0)) * 60.0), 1)
+            if deficit < 0
+            else None
+        )
+        stops_total = int(job.get("stops_total") or max(len(stops), 5))
+        stops_done = int(job.get("stops_done") if job.get("stops_done") is not None else max(0, stops_total - len(stops)))
+
         stops_at_risk = []
         if deficit < 0 and stops:
             reachable = max(0.0, effective_range_km - hub_ret_km - detour_km)
@@ -475,6 +514,7 @@ class IonPipeline:
             "lon": evt["lon"],
             "heading": evt["heading"],
             "speed_kmh": spd,
+            "avg_speed_kmh": round(avg_spd, 1),
             "soc_pct": soc,
             "soh_pct": soh,
             "usable_kwh": usable_kwh,
@@ -490,9 +530,13 @@ class IonPipeline:
             "driver_aggression_score": rolling_aggr,
             "pack_temp_c": float(evt["pack_temp_c"]),
             "impedance_proxy_mohm": imp_mohm,
-            "remaining_route_km": round(rem_km + detour_km, 1),
+            "remaining_route_km": round(rem_with_detour, 1),
             "detour_km": detour_km,
+            "hazard_ahead": hazard_ahead,
             "manifest_deficit_kwh": deficit,
+            "shortfall_km": shortfall_km,
+            "breach_eta_min": breach_eta_min,
+            "manifest_progress": {"stops_done": stops_done, "stops_total": stops_total},
             "stops_at_risk": stops_at_risk,
             "is_charging": bool(evt["is_charging"]),
             "charger_id": evt.get("charger_id"),
@@ -669,6 +713,7 @@ class IonPipeline:
                     act["realized_sla_saved_min"] = realized_sla
                     act["realized_cost_avoided_inr"] = realized_inr
                     act["resolved_ts_ms"] = ts_ms
+                    self.last_closed_ms[vid] = ts_ms
                     self.session_totals["realized_inr"] += realized_inr
                     self.session_totals["sla_min_saved"] += realized_sla
                     act["session_totals"] = dict(self.session_totals)
@@ -726,6 +771,7 @@ class IonPipeline:
                     "status": "PROPOSED",
                     "city": city,
                     "action_type": "UNPLUG_NOW",
+                    "urgency": "HIGH",
                     "primary_vehicle_id": u_vid,
                     "partner_vehicle_id": None,
                     "target_charger_id": cid,
@@ -738,6 +784,14 @@ class IonPipeline:
                     "realized_sla_saved_min": None,
                     "realized_cost_avoided_inr": None,
                     "override_reason": None,
+                    "decided_by": None,
+                    "if_ignored": {
+                        "text": f"Bay stays blocked at {cid}; {len(truth.get('wave_slots', []))} incoming vans delay (≈ ₹620).",
+                        "shortfall_km": 0.0,
+                        "stops_missed": 1,
+                        "est_loss_inr": 620,
+                        "breach_eta_min": 15.0,
+                    },
                     "summary": f"Unplug {u_vid} at {cid} — minimum viable SOC met; bay needed for incoming wave",
                     "stage_timings": timings,
                     "causal_chain": [
@@ -748,9 +802,13 @@ class IonPipeline:
                 }))
 
         deficit = float(twin["manifest_deficit_kwh"])
-        if deficit >= 0.0:
+        hazard_ahead = bool(twin.get("hazard_ahead"))
+        # V3 noise suppression: suppress near-zero margins unless <= -1.0 kWh or ACTIVE hazard on next 5 hexes
+        if deficit > -1.0 and not hazard_ahead:
             return actions
         if self._has_open_action(vid):
+            return actions
+        if ts_ms - self.last_closed_ms.get(vid, -POST_CLOSE_COOLDOWN_MS) < POST_CLOSE_COOLDOWN_MS:
             return actions
         if not force_trigger and ts_ms - self.last_dispatch_ms.get(vid, 0) < DISPATCH_COOLDOWN_MS:
             return actions
@@ -776,37 +834,65 @@ class IonPipeline:
         partner = min(partners, key=lambda p: haversine_km(twin["lat"], twin["lon"], p["lat"], p["lon"])) if partners else None
 
         cap_kwh = 40.0 * (twin["soh_pct"] / 100.0)
-        needed_kwh = abs(deficit) + 2.5
+        needed_kwh = abs(min(deficit, -1.0)) + 2.5
         target_soc = min(80, int(round(twin["soc_pct"] + (needed_kwh / cap_kwh) * 100.0)))
         charge_min = max(6, int(round((needed_kwh / best_hub["effective_kw"]) * 60.0)))
 
         self.last_dispatch_ms[vid] = ts_ms
         s5_ms = round((time.perf_counter_ns() - ns5) / 1_000_000.0, 3)
 
+        shortfall_km = float(twin.get("shortfall_km") or 0.0)
+        breach_eta_min = twin.get("breach_eta_min")
+        stops_risk = list(twin.get("stops_at_risk") or [])
+
         if deficit > -2.0:
             act_type = "ADVISORY"
-            summary = f"Eco-speed cap on {vid} ({deficit:+.1f} kWh margin) to preserve manifest closure"
+            summary = f"Eco-speed cap on {vid} ({deficit:+.1f} kWh margin) to avoid {best_hub['name']} detour" if hazard_ahead else f"Eco-speed cap on {vid} ({deficit:+.1f} kWh margin) to preserve manifest closure"
             partner_id = None
             xfer = []
-            sla_min = 9
-            cost_inr = 480
-        elif partner is not None and twin["stops_at_risk"]:
+            stops_missed = len(stops_risk) if stops_risk else (1 if shortfall_km > 0 else 0)
+            sla_min = max(8, 6 + stops_missed * 5)
+        elif partner is not None and stops_risk:
             act_type = "STOP_HANDOFF_AND_CHARGE"
             partner_id = partner["vehicle_id"]
-            xfer = twin["stops_at_risk"][:2]
+            xfer = stops_risk[:2]
+            stops_missed = len(xfer)
             summary = (
                 f"Handoff {len(xfer)} tail stops to {partner_id}; route {vid} to "
                 f"{best_hub['name']} for {charge_min}m splash ({round(twin['soc_pct'])}%->{target_soc}%)"
             )
-            sla_min = 22
-            cost_inr = 1450
+            sla_min = 14 + stops_missed * 5
         else:
             act_type = "PARTIAL_CHARGE"
             partner_id = None
             xfer = []
+            stops_missed = len(stops_risk) if stops_risk else (1 if shortfall_km > 0 else 0)
             summary = f"Route {vid} to verified {best_hub['name']} for {charge_min}m splash ({round(twin['soc_pct'])}%->{target_soc}%)"
-            sla_min = 16
-            cost_inr = 1120
+            sla_min = 12 + stops_missed * 4
+
+        tow_prob = min(1.0, shortfall_km / 8.0) if shortfall_km > 0 else 0.1
+        cost_inr = max(350, int(round((stops_missed * 350 + tow_prob * 4500) / 50.0) * 50))
+        if (breach_eta_min is not None and breach_eta_min <= 40.0) or deficit <= -5.0 or (act_type == "STOP_HANDOFF_AND_CHARGE" and stops_missed >= 2):
+            urgency = "CRITICAL"
+        elif deficit <= -2.0 or act_type in ("PARTIAL_CHARGE", "STOP_HANDOFF_AND_CHARGE") or hazard_ahead:
+            urgency = "HIGH"
+        else:
+            urgency = "NORMAL"
+
+        if shortfall_km > 0 and breach_eta_min is not None:
+            stops_part = f"; {stops_missed} stop{'s' if stops_missed != 1 else ''} miss SLA" if stops_missed > 0 else ""
+            ignored_text = f"{vid} strands ~{shortfall_km:.0f} km short in ~{breach_eta_min:.0f} min{stops_part} (≈ ₹{cost_inr:,})."
+        elif hazard_ahead:
+            ignored_text = f"{vid} margin stays at {deficit:+.1f} kWh near active hazard; SLA delay risk (≈ ₹{cost_inr:,})."
+        else:
+            ignored_text = f"{vid} margin drops to {deficit:+.1f} kWh; route closure & SLA delay risk (≈ ₹{cost_inr:,})."
+        if_ignored = {
+            "text": ignored_text,
+            "shortfall_km": shortfall_km,
+            "stops_missed": stops_missed,
+            "est_loss_inr": cost_inr,
+            "breach_eta_min": breach_eta_min,
+        }
 
         chain = [
             {"stage": "SWARM_CONSENSUS", "label": f"Active hazards checked ({city})", "latency_ms": s2_ms},
@@ -825,6 +911,7 @@ class IonPipeline:
             "status": "PROPOSED",
             "city": city,
             "action_type": act_type,
+            "urgency": urgency,
             "primary_vehicle_id": vid,
             "partner_vehicle_id": partner_id,
             "target_charger_id": best_hub["charger_id"],
@@ -837,6 +924,8 @@ class IonPipeline:
             "realized_sla_saved_min": None,
             "realized_cost_avoided_inr": None,
             "override_reason": None,
+            "decided_by": None,
+            "if_ignored": if_ignored,
             "summary": summary,
             "stage_timings": timings,
             "causal_chain": chain,

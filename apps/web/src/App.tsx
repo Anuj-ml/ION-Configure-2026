@@ -8,17 +8,17 @@ import { useIonStream } from './hooks/useIonStream';
 import type { CityId, ViewId } from './types';
 
 const VIEW_TITLES: Record<ViewId, string> = {
-  map: 'Live Map | ION Swarm Mobility',
-  waves: 'Charge Waves | ION Swarm Mobility',
-  twin: 'Vehicle Twin | ION Swarm Mobility',
-  dag: 'Stream DAG | ION Swarm Mobility',
+  map: 'Console | ION Dispatcher',
+  waves: 'Chargers | ION Dispatcher',
+  twin: 'Van Detail | ION Dispatcher',
+  dag: 'Under the Hood | ION Dispatcher',
 };
 
 export function App() {
-  const [city, setCity] = useState<CityId>('bengaluru');
+  const [city] = useState<CityId>('mumbai');
   const [view, setView] = useState<ViewId>('map');
   const [paused, setPaused] = useState(false);
-  const [selectedVehicleId, setSelectedVehicleId] = useState<string>('VAN-14');
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>('VAN-32');
 
   const stream = useIonStream(city, paused);
 
@@ -29,8 +29,6 @@ export function App() {
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-night text-ink">
       <NavShell
-        city={city}
-        onCityChange={setCity}
         view={view}
         onViewChange={setView}
         paused={paused}
@@ -55,7 +53,7 @@ export function App() {
         />
       )}
       {view !== 'map' && (
-        <div className="h-full w-full ion-cream-canvas pl-[76px] pt-[68px] pr-3 pb-3">
+        <div className="h-full w-full ion-cream-canvas pl-[72px] pt-[68px] pr-3 pb-3">
           {view === 'waves' && (
             <ChargeWavesView city={city} chargers={stream.chargers} />
           )}

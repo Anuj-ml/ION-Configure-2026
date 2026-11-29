@@ -96,11 +96,19 @@ class FleetSimulator:
                 pts = route["points"]
                 idx = (i * len(pts) // VANS_PER_CITY) % len(pts)
                 lat, lon = pts[idx]
-                # Keep VAN-07 (BLR) and VAN-25 (MUM) healthy surplus partners
+                # Keep VAN-07 (BLR) and VAN-25 (MUM) healthy surplus partners; 1 watch van per city (VAN-10, VAN-28)
                 is_surplus = vid in ("VAN-07", "VAN-25")
-                soc = 88.0 if is_surplus else round(rng.uniform(46.0, 84.0), 1)
+                is_watch = vid in ("VAN-10", "VAN-28")
+                if is_surplus:
+                    soc = 89.0
+                    rem_km = 16.0
+                elif is_watch:
+                    soc = 43.0
+                    rem_km = 46.5
+                else:
+                    soc = round(rng.uniform(66.0, 86.0), 1)
+                    rem_km = round(rng.uniform(16.0, 32.0), 1)
                 soh = round(rng.uniform(87.0, 96.0), 1)
-                rem_km = round(rng.uniform(16.0, 24.0) if is_surplus else rng.uniform(28.0, 56.0), 1)
                 self.vans[vid] = {
                     "vehicle_id": vid,
                     "city": city,
@@ -117,11 +125,13 @@ class FleetSimulator:
                     "soh_pct": soh,
                     "pack_temp_c": round(rng.uniform(33.0, 39.0), 1),
                     "ac_load_kw": round(rng.uniform(1.6, 2.7), 2),
-                    "aggression": 0.25 if is_surplus else round(rng.uniform(0.25, 0.72), 2),
+                    "aggression": 0.25 if is_surplus else round(rng.uniform(0.22, 0.52), 2),
                     "is_charging": False,
                     "charger_id": None,
                     "remaining_route_km": rem_km,
                     "hub_return_km": 6.5,
+                    "stops_total": 7,
+                    "stops_done": 2,
                     "stops": self._make_stops(num, rem_km),
                     # Chaos override fields
                     "override_until": 0.0,
@@ -265,18 +275,7 @@ class FleetSimulator:
         chg_count = 0
         if self.tick_count % max(1, int(round(self.hz * 2))) == 1:
             for vid, v in self.vans.items():
-                self._publish(
-                    TOPIC_JOBS,
-                    vid,
-                    {
-                        "vehicle_id": vid,
-                        "city": v["city"],
-                        "event_ts_ms": now_ms,
-                        "remaining_route_km": v["remaining_route_km"],
-                        "hub_return_km": v["hub_return_km"],
-                        "stops": v["stops"],
-                    },
-                )
+                self._publish_job_now(vid, now_ms)
                 job_count += 1
             for city, data in self.corridors.items():
                 for chg in data["chargers"]:
@@ -338,11 +337,28 @@ class FleetSimulator:
             self.producer.poll(0)
         return {"ok": True, "scenario": "single-car-bump", "city": city, "vehicle_id": vid, "h3_index": h3.latlng_to_cell(v["lat"], v["lon"], 9), "lat": v["lat"], "lon": v["lon"]}
 
+    def _next_hexes(self, v: dict[str, Any], count: int = 5) -> list[str]:
+        pts = v["points"]
+        n = len(pts)
+        hexes: list[str] = []
+        seen: set[str] = set()
+        for step in range(0, min(n, 80)):
+            lat, lon = pts[(v["idx"] + step) % n]
+            cell = h3.latlng_to_cell(lat, lon, 9)
+            if cell not in seen:
+                seen.add(cell)
+                hexes.append(cell)
+                if len(hexes) >= count:
+                    break
+        return hexes
+
     def _publish_job_now(self, vid: str, now_ms: int | None = None) -> None:
         v = self.vans.get(vid)
         if not v:
             return
         ts_ms = now_ms or int(time.time() * 1000)
+        stops_total = int(v.get("stops_total") or 7)
+        stops_done = int(v.get("stops_done") if v.get("stops_done") is not None else max(0, stops_total - len(v["stops"])))
         self._publish(
             TOPIC_JOBS,
             vid,
@@ -352,6 +368,9 @@ class FleetSimulator:
                 "event_ts_ms": ts_ms,
                 "remaining_route_km": v["remaining_route_km"],
                 "hub_return_km": v["hub_return_km"],
+                "stops_total": stops_total,
+                "stops_done": stops_done,
+                "next_hexes": self._next_hexes(v, 5),
                 "stops": v["stops"],
             },
         )
@@ -417,10 +436,14 @@ class FleetSimulator:
         primary = self.vans[primary_id]
         pts = primary["points"]
         if city == "mumbai" and htype == "waterlogging":
-            # Andheri Subway landmark coordinate for clear demo naming
+            # Andheri Subway landmark coordinate for clear demo naming; place primary right ahead of it
             h_lat, h_lon = 19.1197, 72.8464
+            near_i = min(range(len(pts)), key=lambda i: haversine_km(pts[i][0], pts[i][1], h_lat, h_lon))
+            primary["idx"] = (near_i - 4) % len(pts)
+            primary["frac"] = 0.0
+            primary["lat"], primary["lon"] = pts[primary["idx"]]
         else:
-            ahead_idx = (primary["idx"] + 25) % len(pts)
+            ahead_idx = (primary["idx"] + 8) % len(pts)
             h_lat, h_lon = pts[ahead_idx]
         h_hex = h3.latlng_to_cell(h_lat, h_lon, 9)
 
@@ -549,18 +572,7 @@ class FleetSimulator:
                 v["idx"] = near_i
                 v["frac"] = 0.0
                 v["lat"], v["lon"] = pts[near_i]
-            self._publish(
-                TOPIC_JOBS,
-                vid,
-                {
-                    "vehicle_id": vid,
-                    "city": city,
-                    "event_ts_ms": now_ms,
-                    "remaining_route_km": v["remaining_route_km"],
-                    "hub_return_km": v["hub_return_km"],
-                    "stops": v["stops"],
-                },
-            )
+            self._publish_job_now(vid, now_ms)
 
         # Put 1 plugged van right at minimum viable splash SOC (68.5% -> <70% & >=68%) so UNPLUG_NOW triggers cleanly
         uv = self.vans[unplug_van]
