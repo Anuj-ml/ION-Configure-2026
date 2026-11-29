@@ -191,7 +191,7 @@ class GroqRouter:
                         "model": model,
                         "messages": messages,
                         "temperature": 0.1,
-                        "max_tokens": 2048,
+                        "max_tokens": 1100,
                         "reasoning_effort": reasoning_effort,
                     }
                     if use_json_mode:
@@ -254,7 +254,7 @@ class GroqRouter:
                     "content": (
                         SYSTEM_PROMPT
                         + "\nYou have read-only tools for live fleet state. Call the relevant tools first to verify facts, "
-                        "then respond concisely in plain operator prose (NOT JSON) citing exact IDs (e.g., VAN-32, CHG-MUM-01, CHG-MUM-02)."
+                        "then respond concisely in plain operator prose (no JSON, no bracketed metadata tags) citing exact IDs like VAN-32 or CHG-MUM-01."
                     ),
                 },
                 {"role": "user", "content": user_question},
@@ -270,7 +270,7 @@ class GroqRouter:
                             tools=tool_schemas,  # type: ignore[arg-type]
                             tool_choice="auto",
                             temperature=0.1,
-                            max_tokens=2048,
+                            max_tokens=900,
                             reasoning_effort=reasoning_effort,  # type: ignore[arg-type]
                         ),
                         timeout=timeout_s,

@@ -124,12 +124,25 @@ async def generate_briefing(force: bool = False) -> dict[str, Any]:
         chargers = get_chargers(cache)
         fallback_doc = rules_briefing(snap)
 
+        compact_actions = [
+            {
+                "action_id": a["action_id"],
+                "urgency": a["urgency"],
+                "action_type": a["action_type"],
+                "primary_vehicle_id": a["primary_vehicle_id"],
+                "target_charger_id": a["target_charger_id"],
+                "summary": a["summary"],
+                "if_ignored": (a.get("if_ignored") or {}).get("text"),
+                "deadline_ts_ms": a["decision_deadline_ts_ms"],
+            }
+            for a in open_actions[:3]
+        ]
         prompt = (
-            "Generate the dispatcher Shift Briefing JSON from this exact Mumbai fleet snapshot:\n"
+            "Generate the dispatcher Shift Briefing JSON from this Mumbai fleet snapshot:\n"
             f"Overview: {json.dumps(overview)}\n"
-            f"Open actions: {json.dumps(open_actions[:5])}\n"
-            f"Hazards: {json.dumps(hazards[:5])}\n"
-            f"Chargers summary: {json.dumps([{k: c[k] for k in ('charger_id', 'name', 'verified_status', 'effective_kw')} for c in chargers])}\n\n"
+            f"Top open actions: {json.dumps(compact_actions)}\n"
+            f"Hazards: {json.dumps(hazards[:3])}\n"
+            f"Chargers: {json.dumps([{k: c[k] for k in ('charger_id', 'name', 'verified_status', 'effective_kw')} for c in chargers])}\n\n"
             "Return JSON matching: "
             '{"headline": "<=18 words, answer Is fleet OK>", "tone": "OK|WATCH|ACTION", '
             '"counts": {"needs_action": int, "watch": int, "on_track": int}, '

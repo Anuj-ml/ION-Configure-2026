@@ -255,14 +255,15 @@ def verify_evidence(cache: AgentStateCache, items: list[dict[str, Any]]) -> tupl
 
 def extract_evidence_from_text(cache: AgentStateCache, text: str) -> list[dict[str, str]]:
     """Extract grounded {type, id} evidence chips from cited IDs or place/charger names."""
+    norm = text.replace("\u2011", "-").replace("\u2013", "-").replace("\u2014", "-")
     candidates: list[dict[str, str]] = []
-    for vid in re.findall(r"\bVAN-\d{2}\b", text.upper()):
+    for vid in re.findall(r"\bVAN-\d{2}\b", norm.upper()):
         candidates.append({"type": "van", "id": vid})
-    for cid in re.findall(r"\bCHG-[A-Z]{3}-\d{2}\b", text.upper()):
+    for cid in re.findall(r"\bCHG-[A-Z]{3}-\d{2}\b", norm.upper()):
         candidates.append({"type": "charger", "id": cid})
-    for aid in re.findall(r"\bact_[a-f0-9]+\b", text):
+    for aid in re.findall(r"\bact_[a-f0-9]+\b", norm):
         candidates.append({"type": "action", "id": aid})
-    low = text.lower()
+    low = norm.lower()
     for c in cache.chargers.values():
         if c["name"].lower() in low:
             candidates.append({"type": "charger", "id": c["charger_id"]})
