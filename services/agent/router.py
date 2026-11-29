@@ -184,21 +184,27 @@ class GroqRouter:
                 {"role": "user", "content": user_prompt},
             ]
             last_err: str | None = None
+            use_json_mode = True
             for attempt in range(2):
                 try:
+                    kwargs: dict[str, Any] = {
+                        "model": model,
+                        "messages": messages,
+                        "temperature": 0.1,
+                        "max_tokens": 2048,
+                        "reasoning_effort": reasoning_effort,
+                    }
+                    if use_json_mode:
+                        kwargs["response_format"] = {"type": "json_object"}
                     resp = await asyncio.wait_for(
-                        self.client.chat.completions.create(  # type: ignore[union-attr]
-                            model=model,
-                            messages=messages,
-                            temperature=0.1,
-                            max_tokens=900,
-                            reasoning_effort=reasoning_effort,  # type: ignore[arg-type]
-                            response_format={"type": "json_object"},
-                        ),
+                        self.client.chat.completions.create(**kwargs),  # type: ignore[union-attr]
                         timeout=timeout_s,
                     )
                     content = (resp.choices[0].message.content or "").strip()
-                    data = json.loads(content)
+                    start = content.find("{")
+                    end = content.rfind("}")
+                    json_str = content[start : end + 1] if (start >= 0 and end > start) else content
+                    data = json.loads(json_str)
                     parsed = schema_cls.model_validate(data)
                     lat_ms = (time.perf_counter() - t0) * 1000.0
                     tokens = getattr(resp.usage, "total_tokens", None) if resp.usage else None
@@ -208,9 +214,12 @@ class GroqRouter:
                     return parsed, chip_for_model(model), (fallback_reason if idx > 0 or pre_reason else None)
                 except Exception as err:
                     last_err = f"{type(err).__name__}: {str(err)[:120]}"
-                    if attempt == 0 and ("ValidationError" in type(err).__name__ or "JSONDecodeError" in type(err).__name__):
-                        messages.append({"role": "assistant", "content": locals().get("content", "{}")})
-                        messages.append({"role": "user", "content": f"Repair JSON to match schema strictly. Error: {last_err}"})
+                    if attempt == 0 and ("ValidationError" in type(err).__name__ or "JSONDecodeError" in type(err).__name__ or "json_validate_failed" in str(err)):
+                        if "json_validate_failed" in str(err):
+                            use_json_mode = False
+                        else:
+                            messages.append({"role": "assistant", "content": locals().get("content", "{}")})
+                            messages.append({"role": "user", "content": f"Repair JSON to match schema strictly. Error: {last_err}"})
                         continue
                     break
 
@@ -244,9 +253,8 @@ class GroqRouter:
                     "role": "system",
                     "content": (
                         SYSTEM_PROMPT
-                        + "\nYou have read-only tools for live fleet state. Call tools to verify facts before answering. "
-                        "After gathering tool outputs, respond in JSON: "
-                        '{"answer": "<concise grounded answer>", "evidence": [{"type": "van|charger|hazard|action", "id": "<id>"}]}.'
+                        + "\nYou have read-only tools for live fleet state. Call the relevant tools first to verify facts, "
+                        "then respond concisely in plain operator prose (NOT JSON) citing exact IDs (e.g., VAN-32, CHG-MUM-01, CHG-MUM-02)."
                     ),
                 },
                 {"role": "user", "content": user_question},
@@ -262,7 +270,7 @@ class GroqRouter:
                             tools=tool_schemas,  # type: ignore[arg-type]
                             tool_choice="auto",
                             temperature=0.1,
-                            max_tokens=900,
+                            max_tokens=2048,
                             reasoning_effort=reasoning_effort,  # type: ignore[arg-type]
                         ),
                         timeout=timeout_s,
@@ -293,17 +301,7 @@ class GroqRouter:
                     raw = (msg.content or "").strip()
                     if not raw:
                         raise ValueError("empty response")
-                    # Parse JSON if provided, else wrap plain text cleanly
-                    parsed: dict[str, Any]
-                    try:
-                        start = raw.find("{")
-                        end = raw.rfind("}")
-                        if start >= 0 and end > start:
-                            parsed = json.loads(raw[start : end + 1])
-                        else:
-                            parsed = {"answer": raw, "evidence": []}
-                    except Exception:
-                        parsed = {"answer": raw, "evidence": []}
+                    parsed: dict[str, Any] = {"answer": raw, "evidence": []}
 
                     lat_ms = (time.perf_counter() - t0) * 1000.0
                     if model == PRIMARY_MODEL:

@@ -133,7 +133,7 @@ def rules_ask(question: str, state: dict[str, Any]) -> dict[str, Any]:
     lines: list[str] = []
 
     if "charger" in q or "trust" in q or "ghost" in q:
-        steps.append(f"checked {len(chargers)} chargers")
+        steps.append(f"{len(chargers)} chargers")
         verified = [c for c in chargers if c.get("verified_status") == "VERIFIED"]
         ghosts = [c for c in chargers if c.get("verified_status") == "GHOST"]
         derated = [c for c in chargers if c.get("verified_status") == "DERATED"]
@@ -149,7 +149,7 @@ def rules_ask(question: str, state: dict[str, Any]) -> dict[str, Any]:
         matched_van = next((t for vid, t in twins.items() if vid.lower() in q), None)
         if matched_van:
             vid = matched_van["vehicle_id"]
-            steps.append(f"checked {vid}")
+            steps.append(vid)
             evidence.append({"type": "van", "id": vid})
             lines.append(
                 f"{vid}: SOC {matched_van['soc_pct']:.0f}%, margin {matched_van['manifest_deficit_kwh']:+.1f} kWh, "
@@ -157,13 +157,13 @@ def rules_ask(question: str, state: dict[str, Any]) -> dict[str, Any]:
             )
             act = next((a for a in actions if a.get("primary_vehicle_id") == vid), None)
             if act:
-                steps.append(f"checked action {act['action_id']}")
+                steps.append(f"action {act['action_id']}")
                 evidence.append({"type": "action", "id": act["action_id"]})
                 lines.append(f"Recommended action: {act['summary']}")
                 if act.get("if_ignored"):
                     lines.append(f"If ignored: {act['if_ignored']['text']}")
         else:
-            steps.append(f"checked {len(twins)} vans · {len(hazards)} hazards · {len(actions)} open actions")
+            steps.append(f"{len(twins)} vans · {len(hazards)} hazards · {len(actions)} open actions")
             if actions:
                 top = actions[0]
                 evidence.append({"type": "van", "id": top["primary_vehicle_id"]})

@@ -34,6 +34,7 @@ from state_cache import BRIDGE_HTTP, AgentStateCache  # noqa: E402
 from tools import (  # noqa: E402
     TOOL_SCHEMAS,
     execute_tool,
+    extract_evidence_from_text,
     get_chargers,
     get_fleet_overview,
     get_hazards,
@@ -383,11 +384,13 @@ async def agent_ask(body: AskRequest):
             answer = fb["answer"]
             raw_ev = fb["evidence"]
             chip = fb["model_chip"]
+            verified_ev, dropped = verify_evidence(cache, raw_ev)
         else:
             answer = str(parsed.get("answer") or "").strip() or rules_ask(body.question, cache.snapshot_dict())["answer"]
             raw_ev = parsed.get("evidence") or []
-
-        verified_ev, dropped = verify_evidence(cache, raw_ev)
+            verified_ev, dropped = verify_evidence(cache, raw_ev)
+            if not verified_ev:
+                verified_ev = extract_evidence_from_text(cache, answer)
         yield f"event: trace\ndata: {json.dumps({'steps': tool_steps, 'model_chip': chip, 'fallback_reason': fallback_reason})}\n\n"
         # Stream answer cleanly in small word chunks for responsive UI
         words = answer.split(" ")

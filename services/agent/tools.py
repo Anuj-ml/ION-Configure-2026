@@ -1,5 +1,6 @@
 """Read-only grounded tools and evidence verification over live Condense state."""
 import json
+import re
 from typing import Any
 
 from rules import compute_counts
@@ -250,3 +251,24 @@ def verify_evidence(cache: AgentStateCache, items: list[dict[str, Any]]) -> tupl
         else:
             dropped.append(f"{etype}:{eid}")
     return verified, dropped
+
+
+def extract_evidence_from_text(cache: AgentStateCache, text: str) -> list[dict[str, str]]:
+    """Extract grounded {type, id} evidence chips from cited IDs or place/charger names."""
+    candidates: list[dict[str, str]] = []
+    for vid in re.findall(r"\bVAN-\d{2}\b", text.upper()):
+        candidates.append({"type": "van", "id": vid})
+    for cid in re.findall(r"\bCHG-[A-Z]{3}-\d{2}\b", text.upper()):
+        candidates.append({"type": "charger", "id": cid})
+    for aid in re.findall(r"\bact_[a-f0-9]+\b", text):
+        candidates.append({"type": "action", "id": aid})
+    low = text.lower()
+    for c in cache.chargers.values():
+        if c["name"].lower() in low:
+            candidates.append({"type": "charger", "id": c["charger_id"]})
+    for h in cache.hazards.values():
+        pname = (h.get("place_name") or "").lower()
+        if pname and pname in low:
+            candidates.append({"type": "hazard", "id": h["h3_index"]})
+    verified, _ = verify_evidence(cache, candidates)
+    return verified
