@@ -490,16 +490,16 @@ export function LiveMapView({
           return { ...item.twin, lon, lat };
         });
 
-        const partnerIds = new Set(actions.slice(0, 5).map((a) => a.partner_vehicle_id).filter(Boolean));
+        const partnerIds = new Set(sortedActions.slice(0, 8).map((a) => a.partner_vehicle_id).filter(Boolean));
         const actionVans = vansData.filter(
           (v) => openActionVids.has(v.vehicle_id) || v.manifest_deficit_kwh <= -1.0,
         );
 
         const proposedSegments: { path: [number, number][] }[] = [];
         const approvedPaths: { path: [number, number][] }[] = [];
-        for (const act of actions.slice(0, 8)) {
+        for (const act of sortedActions.slice(0, 8)) {
           if (act.status === 'OVERRIDDEN' || act.status === 'EXPIRED_UNACTIONED') continue;
-          if (Date.now() - act.created_ts_ms > 240_000) continue;
+          if (act.status === 'RESOLVED' && Date.now() - act.created_ts_ms > 240_000) continue;
           const pv = twins[act.primary_vehicle_id];
           if (!pv) continue;
           const isSolid = act.status === 'APPROVED' || act.status === 'RESOLVED';
@@ -646,7 +646,7 @@ export function LiveMapView({
     };
     rafId = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(rafId);
-  }, [actions, chargers, mapHazards, onSelectVehicle, openActionVids, twins]);
+  }, [chargers, mapHazards, onSelectVehicle, openActionVids, sortedActions, twins]);
 
   // DOM Markers: Charger pins, Hazard labels (name + type + TTL), and Action-van labels
   useEffect(() => {

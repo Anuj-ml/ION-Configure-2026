@@ -12,6 +12,8 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Node / Frontend
 node_modules/
@@ -26,3 +28,6 @@ Thumbs.db
 .idea/
 .playwright-mcp/
 qa-*.png
+*.log
+nul
+tmp/

@@ -64,6 +64,43 @@ React Console (apps/web :5173) ◄── ION Agent (services/agent :8002, SSE + 
 
 ---
 
+## Architecture Diagrams & Live Console Screenshots
+
+> Full diagram pack: [`tensors.zip`](tensors.zip) · Multi-page PDF: [`submission/ION-diagrams.pdf`](submission/ION-diagrams.pdf) · Editable sources: [`submission/sources/`](submission/sources/)
+
+### System Architecture & Condense Pipeline
+
+![ION System Architecture & Trust Boundary](submission/diagrams/01-architecture-diagram.png)
+
+![Condense 5-Stage Stateful Pipeline](submission/diagrams/02-condense-pipeline.png)
+
+<details>
+<summary>More Architecture &amp; Physics Diagrams (03–09)</summary>
+
+- **Kafka Topic Map (9 of 10):** ![Kafka Topic Map](submission/diagrams/03-kafka-topic-map.png)
+- **Hazard-to-Dispatch Sequence:** ![Hazard-to-Dispatch Sequence](submission/diagrams/04-hazard-to-dispatch-sequence.png)
+- **State Machines (Hazard, Action, Charger Truth):** ![State Machines](submission/diagrams/05-state-machines.png)
+- **ION AI Agent Architecture &amp; Policy Gate:** ![ION Agent Architecture](submission/diagrams/06-agent-architecture.png)
+- **Passive Charger Truth &amp; 60m Charge Waves:** ![Charger Truth and Waves](submission/diagrams/07-charger-truth-and-waves.png)
+- **Vehicle Energy Twin &amp; Manifest Closure:** ![Energy Closure](submission/diagrams/08-energy-closure.png)
+- **Dispatcher Workflow (4 Questions):** ![Dispatcher Flow](submission/diagrams/09-dispatcher-flow.png)
+
+</details>
+
+### Live Frontend Screenshots (`1920×1080`)
+
+| Console (Active Hazard + Action Queue + Briefing) | Ask ION (Grounded Q&amp;A + Evidence Chips) |
+|---|---|
+| ![Console Active Hazard](submission/screens/01-console-active-hazard.png) | ![Ask ION](submission/screens/05-ask-ion.png) |
+
+| Chargers (60m Wave Gantt + Ghost Hub Audit) | Van Detail (Dashboard vs Reality Range) |
+|---|---|
+| ![Chargers View](submission/screens/02-chargers.png) | ![Van Detail View](submission/screens/03-van-detail.png) |
+
+![Under the Hood — 5-Stage DAG, 9/9 Topics, DLQ & Agent Trace](submission/screens/04-under-the-hood.png)
+
+---
+
 ## Tech Stack
 
 | Layer | Technology | Location |
